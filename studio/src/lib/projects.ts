@@ -3,6 +3,7 @@
 import crypto from "node:crypto";
 import { createProjectPool, metaPool, query, queryOne, withTransaction } from "@/lib/db";
 import {
+  checkServiceSettings,
   createProjectContainers,
   getContainerStatus,
   nextFreePorts,
@@ -146,6 +147,7 @@ async function waitForAuthTables(dbName: string): Promise<void> {
 }
 
 export async function createProject(input: NewProject): Promise<Project> {
+  checkServiceSettings();
   const dbName = `litebase_${input.name.replace(/-/g, "_")}`;
   const passwords = newPasswords();
   const jwtSecret = crypto.randomBytes(32).toString("hex");

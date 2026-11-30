@@ -49,18 +49,51 @@ const bindIp = () => process.env.LITEBASE_SERVICE_BIND_IP ?? "127.0.0.1";
 // Ports
 // ---------------------------------------------------------------------------
 
-const GOTRUE_PORT_BASE = 9900;
-const POSTGREST_PORT_BASE = 3100;
 const PORT_RANGE = 99;
+
+/** A whole number from the environment. A wrong value is an error, never ignored. */
+function numberSetting(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!(value >= min && value <= max)) {
+    throw new Error(`${name} must be a whole number from ${min} to ${max}`);
+  }
+  return value;
+}
+
+/** A second installation on the same server needs its own ports and network. */
+function portBases(): { readonly gotrue: number; readonly postgrest: number } {
+  const max = 65535 - PORT_RANGE;
+  const gotrue = numberSetting("LITEBASE_GOTRUE_PORT_BASE", 9900, 1024, max);
+  const postgrest = numberSetting("LITEBASE_POSTGREST_PORT_BASE", 3100, 1024, max);
+  if (Math.abs(gotrue - postgrest) < PORT_RANGE) {
+    throw new Error(`The GoTrue and PostgREST port bases must be at least ${PORT_RANGE} apart`);
+  }
+  return { gotrue, postgrest };
+}
+
+function serviceNetwork(): string {
+  const name = process.env.LITEBASE_NETWORK?.trim() || "litebase";
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name) || ["host", "none", "bridge", "default"].includes(name)) {
+    throw new Error("LITEBASE_NETWORK must be the name of a separate Docker network");
+  }
+  return name;
+}
+
+/** The memory limit for each new service, in bytes. 0 means no limit. */
+const serviceMemory = () =>
+  numberSetting("LITEBASE_SERVICE_MEMORY_MB", 0, 64, 1_048_576) * 1024 * 1024;
 
 /** The first port pair no project uses. Counting projects would reuse a live port. */
 export function nextFreePorts(
   used: readonly { readonly gotrue_port: number; readonly postgrest_port: number }[],
 ): { readonly gotruePort: number; readonly postgrestPort: number } {
+  const bases = portBases();
   const taken = new Set(used.flatMap((p) => [p.gotrue_port, p.postgrest_port]));
   for (let i = 0; i < PORT_RANGE; i++) {
-    const gotruePort = GOTRUE_PORT_BASE + i;
-    const postgrestPort = POSTGREST_PORT_BASE + i;
+    const gotruePort = bases.gotrue + i;
+    const postgrestPort = bases.postgrest + i;
     if (!taken.has(gotruePort) && !taken.has(postgrestPort)) return { gotruePort, postgrestPort };
   }
   throw new Error("No free service ports are left");
@@ -72,9 +105,10 @@ const postgrestContainerName = (project: string) => `litebase-postgrest-${projec
 const statusCode = (error: unknown) => (error as { statusCode?: number } | null)?.statusCode;
 
 async function ensureNetwork(): Promise<void> {
-  const networks = await docker.listNetworks({ filters: { name: ["litebase"] } });
-  if (!networks.some((n) => n.Name === "litebase")) {
-    await docker.createNetwork({ Name: "litebase", Driver: "bridge" });
+  const name = serviceNetwork();
+  const networks = await docker.listNetworks({ filters: { name: [name] } });
+  if (!networks.some((n) => n.Name === name)) {
+    await docker.createNetwork({ Name: name, Driver: "bridge" });
   }
 }
 
@@ -120,6 +154,7 @@ async function startService(options: {
 }): Promise<string> {
   await ensureImage(options.image);
   const port = `${options.innerPort}/tcp`;
+  const memory = serviceMemory();
   const container = await docker.createContainer({
     Image: options.image,
     name: options.name,
@@ -127,7 +162,9 @@ async function startService(options: {
     ExposedPorts: { [port]: {} },
     HostConfig: {
       PortBindings: { [port]: [{ HostIp: bindIp(), HostPort: String(options.hostPort) }] },
-      NetworkMode: "litebase",
+      NetworkMode: serviceNetwork(),
+      // The same value for swap, so the limit cannot be exceeded by swapping.
+      ...(memory ? { Memory: memory, MemorySwap: memory } : {}),
       RestartPolicy: { Name: "unless-stopped" },
     },
   });
@@ -137,6 +174,13 @@ async function startService(options: {
   await container.start();
   await waitUntilStable(container, options.label);
   return container.id;
+}
+
+/** Checked before anything is created. */
+export function checkServiceSettings(): void {
+  portBases();
+  serviceNetwork();
+  serviceMemory();
 }
 
 /**

@@ -62,6 +62,11 @@ services:
       LITEBASE_API_TOKEN: ${LITEBASE_API_TOKEN:-}
       # PostgreSQL has no TLS on this private network.
       PG_SSL: disable
+      # For a second installation on one server. Empty means the default.
+      LITEBASE_NETWORK: ${LITEBASE_NETWORK:-litebase}
+      LITEBASE_GOTRUE_PORT_BASE: ${LITEBASE_GOTRUE_PORT_BASE:-}
+      LITEBASE_POSTGREST_PORT_BASE: ${LITEBASE_POSTGREST_PORT_BASE:-}
+      LITEBASE_SERVICE_MEMORY_MB: ${LITEBASE_SERVICE_MEMORY_MB:-}
       # Address GoTrue uses to download email templates.
       LITEBASE_TEMPLATE_BASE_URL: ${LITEBASE_TEMPLATE_BASE_URL:-http://studio:3000}
       # SMTP
@@ -92,4 +97,4 @@ volumes:
 
 networks:
   default:
-    name: litebase
+    name: ${LITEBASE_NETWORK:-litebase}

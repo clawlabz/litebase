@@ -97,7 +97,10 @@ from Studio and from the Docker network, with `scram-sha-256`. Do not use
 | Setting | Purpose |
 | --- | --- |
 | `STUDIO_PASSWORD` | Required. Without it, nobody can sign in. |
-| `DOCKER_GID` | Required by `docker-compose.yml`: the output of `stat -c %g /var/run/docker.sock` on the server. Studio does not run as root, so without this group it cannot reach Docker. If you do not use Compose, start the container with `--group-add <that number>`. |
+| `DOCKER_GID` | Required by `docker-compose.yml`: the output of `stat -c %g /var/run/docker.sock` on the server. Studio does not run as root, so without this group it cannot reach Docker. With `docker run`, use `--group-add <that number>`. Hosting panels may ignore this option: Coolify's documentation does not list it. Check the running container with `docker exec <studio> id`. |
+| `LITEBASE_NETWORK` | Docker network for Studio's new services. Default `litebase`. |
+| `LITEBASE_GOTRUE_PORT_BASE`, `LITEBASE_POSTGREST_PORT_BASE` | First port for each service. Defaults `9900` and `3100`. Each uses a range of 99 ports. |
+| `LITEBASE_SERVICE_MEMORY_MB` | Memory limit for each new service. Default: none. |
 | `SMTP_HOST` and the other `SMTP_*` settings | Optional mail server for new projects when none is saved in Studio. Never applied to existing projects. |
 | `LITEBASE_API_TOKEN` | Optional. At least 32 random characters. Scripts that have it are administrators. |
 | `LITEBASE_SERVICE_BIND_IP` | Address for new services' ports. Default `127.0.0.1`. |
@@ -141,6 +144,14 @@ project and move the data, after practising on a copy.
 GoTrue's migrations need a role named `postgres`. If the server has none,
 LiteBase creates one that cannot sign in.
 
+## Two installations on one server
+
+Each installation knows only its own projects. With the default settings, a
+second one tries ports that the first already uses, so creating a project fails.
+Its services would also share the first one's network. Set a different
+`LITEBASE_NETWORK` and both port bases for the second one, and do not use the
+same project name in both: container names are shared across the server.
+
 ## Limits
 
 - **Existing projects still use the shared database account.** Their GoTrue and
@@ -181,6 +192,8 @@ code, check row-level security with two users, change a setting, pause, resume
 and delete. Then run a backup and restore test with the real `age` command.
 
 This was last done on 2026-11-30, on an empty installation on arm64, with
-PostgreSQL 16.16, GoTrue v2.158.1, PostgREST v14.11 and age 1.3.2. The upgrade
+PostgreSQL 16.16, GoTrue v2.158.1, PostgREST v14.11 and age 1.3.2. It was
+also done as a second installation, with its own network, ports and memory
+limits, on a machine where the default network and ports were in use. The upgrade
 of an existing installation, PgBouncer, Docker Compose, a remote Docker server
 and Google or Apple sign-in were not tested this way.

@@ -23,6 +23,7 @@ const docker = vi.hoisted(() => ({
   containers: new Map<string, unknown>(),
   nextId: 1,
   pulled: [] as string[],
+  networks: ["litebase"],
   // Return true to make a container stop right after it starts.
   crashes: (_spec: unknown): boolean => false,
   failRemove: false,
@@ -72,7 +73,8 @@ vi.mock("dockerode", () => {
         return { inspect: async () => { if (!docker.pulled.includes(image)) throw missing(); } };
       }
       async pull(image: string) { docker.pulled.push(image); return {}; }
-      async listNetworks() { return [{ Name: "litebase" }]; }
+      async listNetworks() { return docker.networks.map((Name) => ({ Name })); }
+      async createNetwork({ Name }: { Name: string }) { docker.networks.push(Name); }
       getNetwork(network: string) {
         return {
           connect: async (o: { Container: string; EndpointConfig?: { Aliases?: string[] } }) => {
@@ -393,6 +395,51 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
       };
       expect(await settings.saveAndApply(id, set(1800), set(3600))).toBe(true);
       expect(envOf("litebase-gotrue-iso-b").GOTRUE_SMTP_HOST).toBe("set-by-hand");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("a second installation can use its own network, ports and memory limit", async () => {
+    // Without these settings, nothing changes.
+    expect(named("litebase-postgrest-iso-b")!.spec.HostConfig).toMatchObject({ NetworkMode: "litebase" });
+    expect(named("litebase-postgrest-iso-b")!.spec.HostConfig).not.toHaveProperty("Memory");
+
+    vi.stubEnv("LITEBASE_NETWORK", "second-net");
+    vi.stubEnv("LITEBASE_GOTRUE_PORT_BASE", "19900");
+    vi.stubEnv("LITEBASE_POSTGREST_PORT_BASE", "13100");
+    vi.stubEnv("LITEBASE_SERVICE_MEMORY_MB", "256");
+    try {
+      const project = await projects.createProject(input("second"));
+      expect([project.gotrue_port, project.postgrest_port]).toEqual([19900, 13100]);
+      expect(docker.networks).toContain("second-net");
+      for (const name of ["litebase-gotrue-second", "litebase-postgrest-second"]) {
+        expect(named(name)!.spec.HostConfig).toMatchObject({
+          NetworkMode: "second-net", Memory: 256 * 1024 * 1024, MemorySwap: 256 * 1024 * 1024,
+        });
+      }
+
+      // The limit stays when a setting replaces GoTrue.
+      const id = project.id;
+      const set = (seconds: number) => async () => {
+        await meta.query("UPDATE litebase.projects SET auth_jwt_expiry = $2 WHERE id = $1", [id, seconds]);
+      };
+      expect(await settings.saveAndApply(id, set(1800), set(3600))).toBe(true);
+      expect(named("litebase-gotrue-second")!.spec.HostConfig).toMatchObject({ NetworkMode: "second-net", Memory: 256 * 1024 * 1024 });
+
+      // A wrong value stops everything before anything is created.
+      for (const [key, value] of [
+        ["LITEBASE_GOTRUE_PORT_BASE", "99"], ["LITEBASE_GOTRUE_PORT_BASE", "9900x"], ["LITEBASE_POSTGREST_PORT_BASE", "65500"],
+        ["LITEBASE_POSTGREST_PORT_BASE", "19950"], ["LITEBASE_SERVICE_MEMORY_MB", "12"], ["LITEBASE_SERVICE_MEMORY_MB", "-1"],
+        ["LITEBASE_NETWORK", "host"], ["LITEBASE_NETWORK", "bad name"], ["LITEBASE_NETWORK", "container:other"],
+      ] as const) {
+        const before = process.env[key];
+        vi.stubEnv(key, value);
+        await expect(projects.createProject(input("wrong-setting")), `${key}=${value}`).rejects.toThrow(/LITEBASE_|port bases/);
+        expect(await row("wrong-setting"), `${key}=${value}`).toBeUndefined();
+        expect(await leftovers("wrong-setting")).toBe(0);
+        vi.stubEnv(key, before!);
+      }
     } finally {
       vi.unstubAllEnvs();
     }
