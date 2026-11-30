@@ -35,7 +35,7 @@ services:
       SMTP_FROM: "${SMTP_FROM:-noreply@localhost}"
       SMTP_FROM_NAME: "${SMTP_FROM_NAME:-LiteBase}"
       # GoTrue site URL for project containers
-      GOTRUE_SITE_URL: "${GOTRUE_SITE_URL:-https://arena.clawlabz.xyz}"
+      GOTRUE_SITE_URL: "${GOTRUE_SITE_URL:-https://app.example.com}"
     group_add:
       - "110"  # docker group GID on host — grants access to /var/run/docker.sock
     volumes:
