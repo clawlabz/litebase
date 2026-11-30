@@ -5,7 +5,7 @@
 // None of them can create roles or databases, or connect to another project.
 import crypto from "node:crypto";
 import { Client, type Pool } from "pg";
-import { GOTRUE_INIT_SQL } from "@/lib/gotrue-init";
+import { DATABASE_INIT_SQL } from "@/lib/gotrue-init";
 
 export interface DbPasswords {
   readonly owner: string;
@@ -85,8 +85,14 @@ export async function createProjectDatabase(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(GOTRUE_INIT_SQL);
+    await client.query(DATABASE_INIT_SQL);
     await client.query(projectGrantsSql(roles));
+    const admin = await client.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    // Only superusers can create event triggers. Without them, run
+    // NOTIFY pgrst, 'reload schema' after changing tables.
+    if (admin.rows[0]?.rolsuper) await client.query(RELOAD_API_SQL);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -97,30 +103,47 @@ export async function createProjectDatabase(
   }
 }
 
+/**
+ * Tells PostgREST when tables, functions or permissions change, so they show up
+ * in the API at once. Temporary tables and materialized view refreshes are
+ * ignored. The functions run as whoever made the change, and only the
+ * administrator can replace them.
+ */
+const RELOAD_API_SQL = `
+  CREATE SCHEMA litebase_internal;
+  CREATE FUNCTION litebase_internal.reload_api_on_change() RETURNS event_trigger
+    LANGUAGE plpgsql SET search_path = '' AS $$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger_ddl_commands()
+                WHERE schema_name IS DISTINCT FROM 'pg_temp'
+                  AND command_tag <> 'REFRESH MATERIALIZED VIEW') THEN
+      NOTIFY pgrst, 'reload schema';
+    END IF;
+  END $$;
+  CREATE FUNCTION litebase_internal.reload_api_on_drop() RETURNS event_trigger
+    LANGUAGE plpgsql SET search_path = '' AS $$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger_dropped_objects() WHERE NOT is_temporary) THEN
+      NOTIFY pgrst, 'reload schema';
+    END IF;
+  END $$;
+  CREATE EVENT TRIGGER litebase_reload_api_on_change ON ddl_command_end
+    EXECUTE FUNCTION litebase_internal.reload_api_on_change();
+  CREATE EVENT TRIGGER litebase_reload_api_on_drop ON sql_drop
+    EXECUTE FUNCTION litebase_internal.reload_api_on_drop();
+`;
+
 function projectGrantsSql(roles: ReturnType<typeof projectRoles>): string {
   const owner = ident(roles.owner);
   const auth = ident(roles.auth);
   return `
-    -- GoTrue updates its own tables when it starts, so its account must own them.
-    -- The schema comes first: a new table owner needs CREATE on it already.
-    ALTER SCHEMA auth OWNER TO ${auth};
-    DO $$
-    DECLARE r record;
-    BEGIN
-      FOR r IN SELECT c.oid::regclass AS name, c.relkind FROM pg_class c
-        WHERE c.relnamespace = 'auth'::regnamespace AND c.relkind IN ('r','p','v')
-      LOOP
-        EXECUTE format('ALTER %s %s OWNER TO %I', CASE r.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END, r.name, ${literal(roles.auth)});
-      END LOOP;
-      FOR r IN SELECT p.oid::regprocedure AS name FROM pg_proc p WHERE p.pronamespace = 'auth'::regnamespace
-      LOOP
-        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', r.name, ${literal(roles.auth)});
-      END LOOP;
-    END $$;
-
-    -- The app can refer to users in foreign keys and policies, but cannot read them.
-    GRANT USAGE ON SCHEMA auth TO ${owner};
-    GRANT REFERENCES ON auth.users TO ${owner};
+    -- GoTrue creates and upgrades its own tables here, so its account owns the
+    -- schema. Everyone else needs USAGE to call auth.uid() in policies.
+    CREATE SCHEMA auth AUTHORIZATION ${auth};
+    GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role, ${owner};
+    -- The app can refer to users in foreign keys, but cannot read them. The
+    -- tables do not exist yet, so this has to cover all of them.
+    ALTER DEFAULT PRIVILEGES FOR ROLE ${auth} IN SCHEMA auth GRANT REFERENCES ON TABLES TO ${owner};
 
     ALTER SCHEMA public OWNER TO ${owner};
     REVOKE CREATE ON SCHEMA public FROM PUBLIC;

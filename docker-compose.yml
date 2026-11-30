@@ -73,6 +73,10 @@ services:
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-LiteBase}
       # Docker socket for managing project containers
       DOCKER_HOST: unix:///var/run/docker.sock
+    # Studio does not run as root, so it needs the group that owns the socket.
+    # Access to Docker means full control of this server. ":ro" does not limit it.
+    group_add:
+      - "${DOCKER_GID:?Set DOCKER_GID in .env to the output of - stat -c %g /var/run/docker.sock}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - project_data:/app/data

@@ -74,7 +74,25 @@ export function gotrueSettingsEnv(config: ServiceConfig): Env {
   return env;
 }
 
+/** The mail server from Studio's own environment (SMTP_HOST and so on). */
+function defaultSmtp(): SmtpConfig | null {
+  const host = process.env.SMTP_HOST;
+  if (!host) return null;
+  return {
+    smtp_host: host,
+    smtp_port: Number(process.env.SMTP_PORT || 587),
+    smtp_user: process.env.SMTP_USER || null,
+    smtp_pass: process.env.SMTP_PASS || null,
+    smtp_from: process.env.SMTP_FROM || null,
+    smtp_from_name: process.env.SMTP_FROM_NAME || null,
+  };
+}
+
+/** A new container's full environment. */
 export function gotrueEnv(config: ServiceConfig): Env {
+  // Only for new containers: when settings change, this could replace a mail
+  // server that was set by hand.
+  const smtp = config.smtp?.smtp_host ? config.smtp : defaultSmtp();
   return {
     GOTRUE_API_HOST: "0.0.0.0",
     PORT: "9999",
@@ -90,7 +108,7 @@ export function gotrueEnv(config: ServiceConfig): Env {
     GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED: "true",
     GOTRUE_MAILER_OTP_LENGTH: "6",
     GOTRUE_MAILER_OTP_EXP: "600",
-    ...gotrueSettingsEnv(config),
+    ...gotrueSettingsEnv({ ...config, smtp }),
   };
 }
 

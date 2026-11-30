@@ -124,6 +124,27 @@ export interface NewProject {
   readonly siteUrl: string | null;
 }
 
+/**
+ * GoTrue creates its tables when it starts. Without them nobody can sign in, and
+ * the app cannot refer to users yet.
+ */
+async function waitForAuthTables(dbName: string): Promise<void> {
+  const interval = Number(process.env.LITEBASE_START_CHECK_MS ?? 1000);
+  const pool = createProjectPool(dbName);
+  try {
+    for (let i = 0; i < 30; i++) {
+      const found = await pool.query<{ ready: boolean }>(
+        "SELECT to_regclass('auth.users') IS NOT NULL AS ready",
+      );
+      if (found.rows[0]?.ready) return;
+      await new Promise((resolve) => setTimeout(resolve, interval));
+    }
+  } finally {
+    await pool.end();
+  }
+  throw new Error("GoTrue did not create its tables. Check its container logs.");
+}
+
 export async function createProject(input: NewProject): Promise<Project> {
   const dbName = `litebase_${input.name.replace(/-/g, "_")}`;
   const passwords = newPasswords();
@@ -168,6 +189,7 @@ export async function createProject(input: NewProject): Promise<Project> {
   try {
     await createProjectDatabase(metaPool, createProjectPool, project.name, dbName, passwords);
     const ids = await createProjectContainers(await loadServiceConfig(project.id));
+    await waitForAuthTables(dbName);
     const active = await queryOne<Project>(
       `UPDATE projects SET status = 'active', gotrue_container_id = $2,
          postgrest_container_id = $3, updated_at = now() WHERE id = $1 RETURNING *`,

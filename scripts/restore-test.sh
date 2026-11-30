@@ -51,10 +51,17 @@ count=0
 for file in "$backup"/*.dump.age; do
   db=$(basename "$file" .dump.age)
   [[ "$db" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Unexpected file: $file" >&2; exit 1; }
-  # --create also restores the owner and who may connect.
   age -d -i "$AGE_IDENTITY" "$file" >"$work/current.dump"
-  "${bin}pg_restore" --exit-on-error --create -d postgres "$work/current.dump"
-  rm -f -- "$work/current.dump"
+  # First the database itself, with its owner and who may connect. Locale names
+  # differ between systems (en_US.utf8 does not exist on macOS), so this
+  # temporary copy uses C. That only changes sorting, not the data.
+  "${bin}pg_restore" --create -l "$work/current.dump" | grep -E '^[0-9]+; [0-9]+ [0-9]+ ((ACL|COMMENT) - DATABASE|DATABASE( PROPERTIES)?) ' >"$work/current.list"
+  "${bin}pg_restore" --create -L "$work/current.list" -f - "$work/current.dump" |
+    sed -E "s/^(CREATE DATABASE .* ENCODING = '[^']+').*;\$/\1 LOCALE_PROVIDER = libc LOCALE = 'C';/" |
+    "${psql[@]}" -d postgres >/dev/null
+  # Then everything inside it.
+  "${bin}pg_restore" --exit-on-error -d "$db" "$work/current.dump"
+  rm -f -- "$work/current.dump" "$work/current.list"
   tables=$("${psql[@]}" -d "$db" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE c.relkind IN('r','p') AND n.nspname NOT IN('pg_catalog','information_schema')")
   expected=$(sed -n "s/^tables:$db=//p" "$backup/manifest")

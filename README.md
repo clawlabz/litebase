@@ -87,8 +87,10 @@ Copy `.env.example` to `.env` and set:
 POSTGRES_PASSWORD=your-secure-password
 JWT_SECRET=your-jwt-secret-min-32-chars
 STUDIO_PASSWORD=admin-panel-password
+DOCKER_GID=  # On the server, run: stat -c %g /var/run/docker.sock
 
-# Optional: SMTP for email verification
+# Optional: mail server for new projects. Settings saved in Studio come first.
+# Without a mail server, emailed sign-in codes do not work.
 SMTP_HOST=email-smtp.us-east-1.amazonaws.com
 SMTP_PORT=587
 SMTP_USER=your-smtp-user

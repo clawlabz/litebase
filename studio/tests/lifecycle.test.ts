@@ -26,6 +26,8 @@ const docker = vi.hoisted(() => ({
   // Return true to make a container stop right after it starts.
   crashes: (_spec: unknown): boolean => false,
   failRemove: false,
+  // What GoTrue does when it starts. Replaced below.
+  migrate: async (_env: string[]): Promise<void> => {},
 }));
 const containers = docker.containers as Map<string, FakeContainer>;
 
@@ -49,6 +51,7 @@ vi.mock("dockerode", () => {
       const c = find(ref);
       if (c.running) throw Object.assign(new Error("already started"), { statusCode: 304 });
       c.running = !docker.crashes(c.spec);
+      if (c.running && c.spec.Image.startsWith("supabase/gotrue")) await docker.migrate(c.spec.Env);
     },
     async stop() {
       const c = find(ref);
@@ -104,6 +107,16 @@ async function once(database: string, account: typeof root, sql: string): Promis
   }
 }
 const read = (file: string) => readFileSync(path.resolve(__dirname, "../../scripts", file), "utf8");
+/** Like GoTrue: uses its own account, from its own settings, to create what it needs. */
+const gotrueMigrations = async (env: string[]) => {
+  const url = new URL(env.find((l) => l.startsWith("GOTRUE_DB_DATABASE_URL="))!.split("=").slice(1).join("="));
+  await once(url.pathname.slice(1), { user: url.username, password: decodeURIComponent(url.password) }, `
+    CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
+    ALTER TABLE auth.users ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT ON auth.users TO postgres WITH GRANT OPTION;
+    CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+      $$ SELECT (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid $$`);
+};
 const named = (name: string) => [...containers.values()].find((c) => c.name === name);
 const envOf = (name: string) =>
   Object.fromEntries(named(name)!.spec.Env.map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
@@ -160,6 +173,7 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
   beforeEach(() => {
     docker.crashes = () => false;
     docker.failRemove = false;
+    docker.migrate = gotrueMigrations;
   });
 
   afterAll(async () => {
@@ -190,7 +204,7 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
       await expect(once(a.database_name, account, "CREATE ROLE intruder")).rejects.toThrow(/permission denied/);
       await expect(once(a.database_name, account, "CREATE DATABASE intruder")).rejects.toThrow(/permission denied/);
       await expect(once(a.database_name, account, "SELECT pg_read_file('/etc/hosts')")).rejects.toThrow(/permission denied/);
-      await expect(once(a.database_name, account, "SET ROLE supabase_auth_admin")).rejects.toThrow(/permission denied/);
+      await expect(once(a.database_name, account, "SET ROLE postgres")).rejects.toThrow(/permission denied/);
     }
 
     // The app can build its own schema and refer to users, but not read them.
@@ -257,6 +271,14 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
     }
     docker.crashes = () => false;
     expect((await projects.createProject(input("fragile-app"))).status).toBe("active");
+  });
+
+  test("a project without GoTrue's tables is not created", async () => {
+    docker.migrate = async () => {};
+    await expect(projects.createProject(input("no-tables"))).rejects.toThrow(/did not create its tables/);
+    expect(await leftovers("no-tables")).toBe(0);
+    expect(named("litebase-gotrue-no-tables")).toBeUndefined();
+    expect(await row("no-tables")).toBeUndefined();
   });
 
   test("a failed cleanup is shown as an error, and deleting can be tried again", async () => {
@@ -343,6 +365,73 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
     expect(named(name)!.running).toBe(true);
     expect((await row("iso-b")).auth_jwt_expiry).toBe(3600);
     expect(named(`${name}-previous`)).toBeUndefined();
+  });
+
+  test("Studio's mail server is used for new projects only, unless one is saved", async () => {
+    vi.stubEnv("SMTP_HOST", "mail.example.com");
+    vi.stubEnv("SMTP_PORT", "");
+    vi.stubEnv("SMTP_FROM", "hello@example.com");
+    try {
+      await projects.createProject(input("mail-a"));
+      expect(envOf("litebase-gotrue-mail-a")).toMatchObject({
+        GOTRUE_SMTP_HOST: "mail.example.com", GOTRUE_SMTP_PORT: "587", GOTRUE_SMTP_ADMIN_EMAIL: "hello@example.com",
+      });
+
+      // A saved server replaces all of it, so the two are never mixed.
+      await meta.query("INSERT INTO litebase.global_config (key, value) VALUES ('smtp_host', 'saved.example.com')");
+      await projects.createProject(input("mail-b"));
+      const saved = envOf("litebase-gotrue-mail-b");
+      expect(saved.GOTRUE_SMTP_HOST).toBe("saved.example.com");
+      expect(saved).not.toHaveProperty("GOTRUE_SMTP_ADMIN_EMAIL");
+      await meta.query("DELETE FROM litebase.global_config WHERE key = 'smtp_host'");
+
+      // Saving a setting never changes an existing project's mail server.
+      const id = (await row("iso-b")).id as string;
+      named("litebase-gotrue-iso-b")!.spec.Env.push("GOTRUE_SMTP_HOST=set-by-hand");
+      const set = (seconds: number) => async () => {
+        await meta.query("UPDATE litebase.projects SET auth_jwt_expiry = $2 WHERE id = $1", [id, seconds]);
+      };
+      expect(await settings.saveAndApply(id, set(1800), set(3600))).toBe(true);
+      expect(envOf("litebase-gotrue-iso-b").GOTRUE_SMTP_HOST).toBe("set-by-hand");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("the API is told about table changes when Studio is a superuser", async () => {
+    const project = await row("iso-b");
+    const listener = await connect(project.database_name, root);
+    let reloads = 0;
+    listener.on("notification", (n) => { if (n.channel === "pgrst" && n.payload === "reload schema") reloads++; });
+    await listener.query("LISTEN pgrst");
+    const owner = projects.ownerAccount(project)!;
+    // Returns whether the API was told, after the notifications have arrived.
+    const told = async (sql: string) => {
+      reloads = 0;
+      await once(project.database_name, owner, sql);
+      await listener.query("SELECT pg_sleep(0.1)");
+      return reloads > 0;
+    };
+    try {
+      const superuser = admin.user === root.user;
+      expect(await told("CREATE TABLE public.seen (id int)")).toBe(superuser);
+      expect(await told("ALTER TABLE public.seen ADD COLUMN name text")).toBe(superuser);
+      expect(await told("GRANT SELECT ON public.seen TO authenticated")).toBe(superuser);
+      expect(await told("DROP TABLE public.seen")).toBe(superuser);
+      expect(await told("CREATE TEMP TABLE scratch (id int); DROP TABLE scratch")).toBe(false);
+      await once(project.database_name, owner, "CREATE MATERIALIZED VIEW public.totals AS SELECT 1 AS n");
+      expect(await told("REFRESH MATERIALIZED VIEW public.totals")).toBe(false);
+      expect(await told("SELECT 1")).toBe(false);
+      if (superuser) {
+        // The app cannot turn this off or replace it.
+        for (const sql of [
+          "DROP EVENT TRIGGER litebase_reload_api_on_change",
+          "CREATE OR REPLACE FUNCTION litebase_internal.reload_api_on_change() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'",
+        ]) await expect(once(project.database_name, owner, sql)).rejects.toThrow(/must be owner|permission denied/);
+      }
+    } finally {
+      await listener.end();
+    }
   });
 
   test("Google sign-in and custom emails reach GoTrue", async () => {

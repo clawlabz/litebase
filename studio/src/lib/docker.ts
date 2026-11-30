@@ -41,7 +41,7 @@ export type ContainerStatus = "running" | "stopped" | "not_found";
 
 // Fixed versions: "latest" could change a running product on a restart.
 const GOTRUE_IMAGE = process.env.LITEBASE_GOTRUE_IMAGE ?? "supabase/gotrue:v2.158.1";
-const POSTGREST_IMAGE = process.env.LITEBASE_POSTGREST_IMAGE ?? "postgrest/postgrest:v14.1";
+const POSTGREST_IMAGE = process.env.LITEBASE_POSTGREST_IMAGE ?? "postgrest/postgrest:v14.11";
 // Docker bypasses host firewalls such as ufw, so never publish to every address.
 const bindIp = () => process.env.LITEBASE_SERVICE_BIND_IP ?? "127.0.0.1";
 

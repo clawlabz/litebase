@@ -97,6 +97,8 @@ from Studio and from the Docker network, with `scram-sha-256`. Do not use
 | Setting | Purpose |
 | --- | --- |
 | `STUDIO_PASSWORD` | Required. Without it, nobody can sign in. |
+| `DOCKER_GID` | Required by `docker-compose.yml`: the output of `stat -c %g /var/run/docker.sock` on the server. Studio does not run as root, so without this group it cannot reach Docker. If you do not use Compose, start the container with `--group-add <that number>`. |
+| `SMTP_HOST` and the other `SMTP_*` settings | Optional mail server for new projects when none is saved in Studio. Never applied to existing projects. |
 | `LITEBASE_API_TOKEN` | Optional. At least 32 random characters. Scripts that have it are administrators. |
 | `LITEBASE_SERVICE_BIND_IP` | Address for new services' ports. Default `127.0.0.1`. |
 | `LITEBASE_GOTRUE_NETWORKS` | Docker networks, separated by commas, that new GoTrue services join, such as `coolify`. Anything on these networks can reach GoTrue. |
@@ -123,6 +125,22 @@ both API keys, so the product must be updated at the same time. Also replace the
 Studio password, database passwords, SMTP passwords and Docker client
 certificates that Studio used. Studio cannot change keys yet.
 
+## Projects created by older versions
+
+Older versions created GoTrue's tables by hand and marked its migrations as
+done, so GoTrue never corrected them. With GoTrue v2.158.1, emailed sign-in
+codes failed because a column was missing, and other columns differed too.
+Their `auth.uid()` also used a setting that PostgREST no longer sends, so
+row-level security could not tell who was signed in.
+
+**New projects let GoTrue create everything. Existing projects are not changed.**
+Before relying on one, test sign-in and row-level security with two users. If
+something is wrong, do not edit the list of finished migrations. Create a new
+project and move the data, after practising on a copy.
+
+GoTrue's migrations need a role named `postgres`. If the server has none,
+LiteBase creates one that cannot sign in.
+
 ## Limits
 
 - **Existing projects still use the shared database account.** Their GoTrue and
@@ -138,6 +156,9 @@ certificates that Studio used. Studio cannot change keys yet.
   `GRANT CONNECT ON DATABASE <name> TO <account>;`
 - New tables in `public` can still be read with the public API key until
   row-level security is turned on. This existing default has not changed.
+- If Studio's PostgreSQL account is a superuser, changes to tables show up in a
+  new project's API at once. Otherwise, and for older projects, run
+  `NOTIFY pgrst, 'reload schema';` in that project's database after each change.
 - PgBouncer does not know the new accounts. New projects connect directly.
 - Public HTTPS addresses still have to be set up by hand.
 
@@ -152,8 +173,14 @@ covers access control for every API route, database accounts (as a superuser
 and as a limited administrator), project creation and cleanup, and the upgrade,
 access, backup and restore scripts.
 
-**Docker is simulated, and backup encryption uses age's JavaScript library.**
-Before using this in production, test on a server with Docker: create a project,
-check that the real GoTrue and PostgREST start with their new accounts, sign in
-with an emailed code, change a setting, pause, resume and delete. Then run a
-backup and restore test with the real `age` command.
+**These tests simulate Docker and use age's JavaScript library.** They cannot
+find problems in the real services. After changing the Docker, GoTrue or
+PostgREST code or versions, also test on a machine with Docker: create two
+projects and check that they cannot reach each other, sign in with an emailed
+code, check row-level security with two users, change a setting, pause, resume
+and delete. Then run a backup and restore test with the real `age` command.
+
+This was last done on 2026-11-30, on an empty installation on arm64, with
+PostgreSQL 16.16, GoTrue v2.158.1, PostgREST v14.11 and age 1.3.2. The upgrade
+of an existing installation, PgBouncer, Docker Compose, a remote Docker server
+and Google or Apple sign-in were not tested this way.

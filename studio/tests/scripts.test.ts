@@ -156,6 +156,26 @@ describe.skipIf(!port)("operations scripts", () => {
     expect(run("restore-test.sh", [short], { AGE_IDENTITY: identity }).out).toContain("expected 2 tables, found 1");
   });
 
+  test("a backup from a system with other locale names can be restored", async () => {
+    // "Z" is the same length as "C", so it can be swapped inside the dump. It
+    // stands for a name such as en_US.utf8, which exists on Linux but not macOS.
+    await expect(sql("postgres", "CREATE DATABASE lbs_locale TEMPLATE template0 LOCALE 'Z'")).rejects.toThrow(/locale/);
+    const age = path.join(__dirname, "bin", "age");
+    const foreign = damagedCopy("foreign-locale");
+    const file = path.join(foreign, `${APP}.dump.age`);
+    const dump = spawnSync(age, ["-d", "-i", identity, file], { maxBuffer: 1 << 26 }).stdout;
+    const at = dump.indexOf("LOCALE = 'C'");
+    expect(at).toBeGreaterThan(0);
+    dump.write("Z", at + "LOCALE = '".length);
+    rmSync(file);
+    expect(spawnSync(age, ["-r", recipient, "-o", file], { input: dump }).status).toBe(0);
+    spawnSync("sh", ["-c", "shasum -a 256 manifest ./*.age > SHA256SUMS"], { cwd: foreign });
+
+    const restored = run("restore-test.sh", [foreign], { AGE_IDENTITY: identity });
+    expect(restored.code, restored.out).toBe(0);
+    expect(restored.out).toContain("Restore test passed: 2 databases");
+  });
+
   test("a failed backup leaves nothing that looks complete", async () => {
     const before = complete();
     expect(run("backup.sh", [backups], { AGE_RECIPIENT: "not-a-key" }).code).not.toBe(0);
