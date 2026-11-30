@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import { currentRole, withAccess } from "@/lib/access";
+import { databaseUrl } from "@/lib/connection";
+import { projectPasswords } from "@/lib/projects";
 import { queryOne } from "@/lib/db";
 import type { ApiResponse, Project } from "@/lib/types";
 
@@ -20,8 +23,8 @@ interface ConnectionInfo {
 // GET /api/studio/projects/[id]/database/connections
 // ---------------------------------------------------------------------------
 
-export async function GET(
-  _request: Request,
+async function handleGET(
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
@@ -39,23 +42,27 @@ export async function GET(
       );
     }
 
-    const pgHost = process.env.PG_HOST ?? "localhost";
-    const pgPort = process.env.PG_PORT ?? "5432";
-    const pgUser = process.env.PG_USER ?? "postgres";
-    const pgPassword = process.env.PG_PASSWORD ?? "postgres";
+    // The demo account sees the public addresses and no credentials at all.
+    const isAdmin = currentRole(request) === "admin";
+    const hidden = "••••••••••••";
+    const directUrl = databaseUrl(project);
 
     const connections: ConnectionInfo = {
-      direct_url: `postgresql://${pgUser}:${pgPassword}@${pgHost}:${pgPort}/${project.database_name}`,
-      pooled_url: `postgresql://${pgUser}:${pgPassword}@${pgHost}:6432/${project.database_name}`,
+      direct_url: isAdmin ? directUrl : hidden,
+      // The connection pooler only knows the shared account.
+      pooled_url: !isAdmin || projectPasswords(project)
+        ? ""
+        : directUrl.replace(/:\d+\/(?=[^/]*$)/, ":6432/"),
       api_url: project.postgrest_url ?? `http://localhost:${project.postgrest_port}`,
       auth_url: project.gotrue_url ?? `http://localhost:${project.gotrue_port}`,
-      anon_key: project.anon_key,
-      service_role_key: project.service_role_key,
-      jwt_secret: project.jwt_secret,
+      anon_key: isAdmin ? project.anon_key : hidden,
+      service_role_key: isAdmin ? project.service_role_key : hidden,
+      jwt_secret: isAdmin ? project.jwt_secret : hidden,
     };
 
     return NextResponse.json(
       { success: true, data: connections } satisfies ApiResponse<ConnectionInfo>,
+      { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error: unknown) {
     const message =
@@ -67,3 +74,5 @@ export async function GET(
     );
   }
 }
+
+export const GET = withAccess("demo", handleGET);

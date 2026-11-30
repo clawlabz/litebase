@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { withAccess } from "@/lib/access";
 import { query, queryOne } from "@/lib/db";
 import type { ApiResponse } from "@/lib/types";
 
@@ -42,7 +43,7 @@ async function verifyProject(projectId: string): Promise<boolean> {
 // GET /api/studio/projects/[id]/logs/stats
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handleGET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -129,3 +130,5 @@ export async function GET(
     );
   }
 }
+
+export const GET = withAccess("admin", handleGET);

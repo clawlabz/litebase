@@ -1,33 +1,62 @@
-import type { ReadonlyRequestCookies } from "next/dist/server/web/spec-extension/adapters/request-cookies";
-import type { StudioRole } from "@/lib/demo";
+import crypto from "node:crypto";
 
-const SESSION_COOKIE = "litebase_session";
+export type StudioRole = "admin" | "viewer";
+
+export const SESSION_COOKIE = "litebase_session";
+export const SESSION_MAX_AGE = 60 * 60 * 12; // 12 hours, in seconds
 
 interface SessionPayload {
   readonly role: StudioRole;
-  readonly token: string;
+  readonly exp: number; // Unix seconds
 }
 
-/**
- * Read the current session role from cookies.
- * Returns "viewer" if the cookie is missing or malformed (defensive default).
- */
-export function getSessionRole(
-  cookieStore: ReadonlyRequestCookies,
-): StudioRole {
-  const raw = cookieStore.get(SESSION_COOKIE)?.value;
-  if (!raw) return "viewer";
+// Cookie format: base64url(payload) + "." + hex(HMAC-SHA256). Without a
+// password nothing can be signed or verified: access fails closed.
+function sign(body: string): string | null {
+  const secret = process.env.STUDIO_PASSWORD;
+  if (!secret) return null;
+  return crypto
+    .createHmac("sha256", `litebase-session-v2:${secret}`)
+    .update(body)
+    .digest("hex");
+}
 
+/** Compares without leaking length or content through timing. */
+export function safeEqual(a: string, b: string): boolean {
+  const digest = (s: string) => crypto.createHash("sha256").update(s).digest();
+  return crypto.timingSafeEqual(digest(a), digest(b));
+}
+
+export function encodeSession(
+  role: StudioRole,
+  now = Math.floor(Date.now() / 1000),
+): string {
+  const payload: SessionPayload = { role, exp: now + SESSION_MAX_AGE };
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = sign(body);
+  if (!signature) throw new Error("STUDIO_PASSWORD is not configured");
+  return `${body}.${signature}`;
+}
+
+/** The role in a valid, unexpired session, or null. Never a default role. */
+export function readSession(
+  raw: string | undefined,
+  now = Math.floor(Date.now() / 1000),
+): StudioRole | null {
+  if (!raw) return null;
+  const [body, signature, extra] = raw.split(".");
+  if (!body || !signature || extra !== undefined) return null;
+  const expected = sign(body);
+  if (!expected || !safeEqual(expected, signature)) return null;
   try {
-    const decoded = Buffer.from(raw, "base64").toString("utf-8");
-    const payload = JSON.parse(decoded) as Partial<SessionPayload>;
-    if (payload.role === "admin" || payload.role === "viewer") {
-      return payload.role;
-    }
-    return "viewer";
+    const payload = JSON.parse(
+      Buffer.from(body, "base64url").toString("utf8"),
+    ) as Partial<SessionPayload>;
+    if (typeof payload.exp !== "number" || payload.exp <= now) return null;
+    return payload.role === "admin" || payload.role === "viewer"
+      ? payload.role
+      : null;
   } catch {
-    // Legacy cookie format (pre-RBAC) — treat as admin for backwards compat
-    // since only admins could log in before
-    return "admin";
+    return null;
   }
 }

@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+// Test stand-in for the age command, built on age's official JavaScript
+// library, so tests use the real file format without installing age.
+// Supports only what the scripts use: -r KEY -o FILE, and -d -i KEYFILE FILE.
+const { readFileSync, writeFileSync } = require("node:fs");
+
+(async () => {
+  const age = await import("age-encryption");
+  const args = process.argv.slice(2);
+  const after = (flag) => args[args.indexOf(flag) + 1];
+  if (args[0] === "-d") {
+    const decrypter = new age.Decrypter();
+    decrypter.addIdentity(readFileSync(after("-i"), "utf8").trim());
+    process.stdout.write(await decrypter.decrypt(readFileSync(args.at(-1))));
+  } else {
+    const encrypter = new age.Encrypter();
+    encrypter.addRecipient(after("-r"));
+    writeFileSync(after("-o"), await encrypter.encrypt(readFileSync(0)));
+  }
+})().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

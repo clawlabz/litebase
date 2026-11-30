@@ -77,15 +77,32 @@ ln -s /etc/nginx/sites-available/litebase /etc/nginx/sites-enabled/
 certbot --nginx -d base.yourdomain.com
 ```
 
+Studio can control every project, so also allow only administrators to reach
+it, for example with Cloudflare Access, a VPN or an IP allowlist. A password
+alone is not enough.
+
 ## Step 4: Automated Backups
 
-```bash
-# Add to crontab
-crontab -e
+Backups are encrypted with [age](https://age-encryption.org) and include
+database accounts. Create the key on another machine. Only its public key goes
+on this server. Put the settings in a root-only file, then schedule the script:
 
-# Backup every 6 hours
-0 */6 * * * /path/to/litebase/scripts/backup.sh /path/to/backups >> /var/log/litebase-backup.log 2>&1
+```bash
+# /etc/litebase-backup.env (chmod 600)
+PGHOST=127.0.0.1
+PGUSER=litebase
+PGPASSWORD=...
+AGE_RECIPIENT=age1...
 ```
+
+```bash
+# Every 6 hours, in root's crontab
+0 */6 * * * set -a; . /etc/litebase-backup.env; /path/to/litebase/scripts/backup.sh /path/to/backups >> /var/log/litebase-backup.log 2>&1
+```
+
+The server needs PostgreSQL client programs of the same or a newer version.
+Copy backups off the server, alert when one fails, and run
+`scripts/restore-test.sh` regularly on a private machine that has the private key.
 
 ## Step 5: Monitoring
 
@@ -106,6 +123,9 @@ for line in sys.stdin:
 
 ## Updating
 
+Upgrading from a version without per-project database accounts? Follow
+[the upgrade guide](UPGRADE-ISOLATION.md) first. The order matters.
+
 ```bash
 cd litebase
 git pull
@@ -122,4 +142,6 @@ Only expose these ports:
 | 22 | SSH |
 | 80 | HTTP (certbot) |
 | 443 | HTTPS (Nginx) |
-| 6432 | PgBouncer (if external DB access needed) |
+
+PostgreSQL, PgBouncer, Studio, GoTrue and PostgREST stay on `127.0.0.1`. Docker
+can bypass ufw, so a firewall rule alone does not protect a published port.

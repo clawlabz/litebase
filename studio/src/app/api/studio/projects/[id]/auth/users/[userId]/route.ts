@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { queryOne, queryProjectDb } from "@/lib/db";
 import type {
   ApiResponse,
@@ -28,7 +26,7 @@ async function getDbName(projectId: string): Promise<string> {
 // GET /api/studio/projects/[id]/auth/users/[userId]
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handleGET(
   _request: Request,
   { params }: { params: Promise<{ id: string; userId: string }> },
 ) {
@@ -71,12 +69,10 @@ export async function GET(
 // PATCH /api/studio/projects/[id]/auth/users/[userId]
 // ---------------------------------------------------------------------------
 
-export async function PATCH(
+async function handlePATCH(
   request: Request,
   { params }: { params: Promise<{ id: string; userId: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "PATCH")) return viewerBlockedResponse();
   try {
     const { id, userId } = await params;
     const dbName = await getDbName(id);
@@ -150,12 +146,10 @@ export async function PATCH(
 // DELETE /api/studio/projects/[id]/auth/users/[userId]
 // ---------------------------------------------------------------------------
 
-export async function DELETE(
+async function handleDELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string; userId: string }> },
 ) {
-  const role2 = getSessionRole(await cookies());
-  if (isViewerBlocked(role2, "DELETE")) return viewerBlockedResponse();
   try {
     const { id, userId } = await params;
     const dbName = await getDbName(id);
@@ -186,3 +180,9 @@ export async function DELETE(
     );
   }
 }
+
+export const GET = withAccess("admin", handleGET);
+
+export const PATCH = withAccess("admin", handlePATCH);
+
+export const DELETE = withAccess("admin", handleDELETE);

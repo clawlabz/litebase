@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Plus, Loader2, Check, Copy } from "lucide-react";
-import type { ApiResponse, Project } from "@/lib/types";
+import type { ApiResponse, CreatedProject } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
 // Slug helper
@@ -45,7 +45,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
   const [postgrestUrl, setPostgrestUrl] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [createdProject, setCreatedProject] = useState<Project | null>(null);
+  const [createdProject, setCreatedProject] = useState<CreatedProject | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const resetForm = useCallback(() => {
@@ -87,7 +87,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           ...(postgrestUrl.trim() && { postgrestUrl: postgrestUrl.trim() }),
         }),
       });
-      const json = (await res.json()) as ApiResponse<Project>;
+      const json = (await res.json()) as ApiResponse<CreatedProject>;
       if (!json.success) {
         setError(json.error ?? "Failed to create project");
         setCreating(false);
@@ -280,7 +280,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
               />
               <ConnectionField
                 label="Database"
-                value={`postgresql://postgres:postgres@localhost:5432/${createdProject.database_name}`}
+                value={createdProject.database_url}
                 copied={copiedField === "db"}
                 onCopy={(v) => handleCopy("db", v)}
                 truncate

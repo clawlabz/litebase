@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { queryOne, queryProjectDb } from "@/lib/db";
 import { isSafeIdentifier, safeIdentifier } from "@/lib/sql-utils";
 import type { ApiResponse } from "@/lib/types";
@@ -25,12 +23,10 @@ async function getDbName(projectId: string): Promise<string> {
 // POST /api/studio/projects/[id]/tables/[tableName]/columns — add column
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   request: Request,
   { params }: { params: Promise<{ id: string; tableName: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "POST")) return viewerBlockedResponse();
   try {
     const { id, tableName } = await params;
 
@@ -97,12 +93,10 @@ export async function POST(
 // DELETE /api/studio/projects/[id]/tables/[tableName]/columns — drop column
 // ---------------------------------------------------------------------------
 
-export async function DELETE(
+async function handleDELETE(
   request: Request,
   { params }: { params: Promise<{ id: string; tableName: string }> },
 ) {
-  const role2 = getSessionRole(await cookies());
-  if (isViewerBlocked(role2, "DELETE")) return viewerBlockedResponse();
   try {
     const { id, tableName } = await params;
 
@@ -143,3 +137,7 @@ export async function DELETE(
     );
   }
 }
+
+export const POST = withAccess("admin", handlePOST);
+
+export const DELETE = withAccess("admin", handleDELETE);

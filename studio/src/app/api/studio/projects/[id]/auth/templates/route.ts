@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { withAccess } from "@/lib/access";
 import { query } from "@/lib/db";
 import {
   DEFAULT_TEMPLATES,
@@ -12,7 +13,7 @@ import type { ApiResponse } from "@/lib/types";
 // Return all email templates for this project. Falls back to defaults.
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handleGET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -54,3 +55,5 @@ export async function GET(
     );
   }
 }
+
+export const GET = withAccess("demo", handleGET);

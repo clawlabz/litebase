@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { queryOne, queryProjectDb } from "@/lib/db";
 import { isSafeIdentifier, safeIdentifier } from "@/lib/sql-utils";
 import type { ApiResponse, TableSchema, ColumnInfo, IndexInfo } from "@/lib/types";
@@ -25,7 +23,7 @@ async function getDbName(projectId: string): Promise<string> {
 // GET /api/studio/projects/[id]/tables/[tableName] — table schema
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handleGET(
   _request: Request,
   { params }: { params: Promise<{ id: string; tableName: string }> },
 ) {
@@ -153,12 +151,10 @@ export async function GET(
 // DELETE /api/studio/projects/[id]/tables/[tableName] — drop table
 // ---------------------------------------------------------------------------
 
-export async function DELETE(
+async function handleDELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string; tableName: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "DELETE")) return viewerBlockedResponse();
   try {
     const { id, tableName } = await params;
 
@@ -185,3 +181,7 @@ export async function DELETE(
     );
   }
 }
+
+export const GET = withAccess("demo", handleGET);
+
+export const DELETE = withAccess("admin", handleDELETE);

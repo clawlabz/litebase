@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { queryOne, queryProjectDb } from "@/lib/db";
 import type { ApiResponse } from "@/lib/types";
 
@@ -31,12 +29,10 @@ const ALLOWED_EXTENSIONS = new Set([
 // POST /api/studio/projects/[id]/database/extensions
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "POST")) return viewerBlockedResponse();
   try {
     const { id } = await params;
 
@@ -111,3 +107,5 @@ export async function POST(
     );
   }
 }
+
+export const POST = withAccess("admin", handlePOST);

@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { query } from "@/lib/db";
 import type { ApiResponse } from "@/lib/types";
 
@@ -9,12 +7,10 @@ import type { ApiResponse } from "@/lib/types";
 // DELETE /api/studio/projects/[id]/sql/saved/[queryId]
 // ---------------------------------------------------------------------------
 
-export async function DELETE(
+async function handleDELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string; queryId: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "DELETE")) return viewerBlockedResponse();
   try {
     const { id, queryId } = await params;
 
@@ -42,3 +38,5 @@ export async function DELETE(
     );
   }
 }
+
+export const DELETE = withAccess("admin", handleDELETE);

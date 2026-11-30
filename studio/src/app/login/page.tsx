@@ -46,11 +46,6 @@ export default function LoginPage() {
     }
   }
 
-  function handleDemoLogin() {
-    setUsername("demo");
-    setPassword("demo123");
-  }
-
   return (
     <div className="flex min-h-screen items-center justify-center bg-background">
       <Card className="w-full max-w-sm border-border/50">
@@ -95,13 +90,6 @@ export default function LoginPage() {
             </Button>
           </form>
           <div className="mt-4 text-center">
-            <button
-              type="button"
-              onClick={handleDemoLogin}
-              className="text-xs text-muted-foreground hover:text-foreground transition-colors"
-            >
-              Try demo account (read-only)
-            </button>
           </div>
         </CardContent>
       </Card>

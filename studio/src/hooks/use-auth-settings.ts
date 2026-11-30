@@ -9,7 +9,7 @@ export function useAuthSettings(projectId: string) {
   const [error, setError] = useState<string | null>(null);
 
   const fetchSettings = useCallback(async () => {
-    setLoading(true);
+    // Only the first load shows placeholders, so saving does not reset the form.
     setError(null);
     try {
       const res = await fetch(

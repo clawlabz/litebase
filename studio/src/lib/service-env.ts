@@ -1,0 +1,118 @@
+// Environment variables for a project's GoTrue and PostgREST containers.
+import { projectRoles, type DbPasswords } from "@/lib/provision";
+import type { AuthProviders, SmtpConfig } from "@/lib/types";
+
+export interface ServiceConfig {
+  readonly id: string;
+  readonly name: string;
+  readonly dbName: string;
+  /** Null for older projects, which still use the shared account. */
+  readonly passwords: DbPasswords | null;
+  readonly jwtSecret: string;
+  readonly gotruePort: number;
+  readonly postgrestPort: number;
+  readonly gotrueUrl: string;
+  readonly siteUrl: string | null;
+  readonly enableSignup: boolean;
+  readonly autoconfirm: boolean;
+  readonly jwtExpiry: number;
+  readonly redirectUrls: readonly string[];
+  readonly providers: AuthProviders;
+  readonly smtp: SmtpConfig | null;
+  /** Subjects of the templates edited in Studio, by GoTrue template name. */
+  readonly templateSubjects: Readonly<Record<string, string>>;
+}
+
+export type Env = Readonly<Record<string, string>>;
+
+function dbUrl(config: ServiceConfig, service: "auth" | "rest"): string {
+  const user = config.passwords
+    ? projectRoles(config.name)[service]
+    : (process.env.PG_USER ?? "postgres");
+  const password = config.passwords?.[service] ?? process.env.PG_PASSWORD ?? "postgres";
+  // Containers may reach PostgreSQL at a different address than Studio does.
+  const host = process.env.SERVICE_PG_HOST ?? process.env.PG_HOST ?? "localhost";
+  const port = process.env.SERVICE_PG_PORT ?? process.env.PG_PORT ?? "5432";
+  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${config.dbName}`;
+}
+
+/** Settings managed in Studio. Saving settings must not touch anything else. */
+export function gotrueSettingsEnv(config: ServiceConfig): Env {
+  const env: Record<string, string> = {
+    GOTRUE_JWT_EXP: String(config.jwtExpiry),
+    GOTRUE_DISABLE_SIGNUP: String(!config.enableSignup),
+    GOTRUE_MAILER_AUTOCONFIRM: String(config.autoconfirm),
+  };
+  if (config.siteUrl) env.GOTRUE_SITE_URL = config.siteUrl;
+  if (config.redirectUrls.length > 0) {
+    env.GOTRUE_URI_ALLOW_LIST = config.redirectUrls.join(",");
+  }
+  if (config.smtp?.smtp_host) {
+    env.GOTRUE_SMTP_HOST = config.smtp.smtp_host;
+    env.GOTRUE_SMTP_PORT = String(config.smtp.smtp_port ?? 587);
+    env.GOTRUE_SMTP_USER = config.smtp.smtp_user ?? "";
+    env.GOTRUE_SMTP_PASS = config.smtp.smtp_pass ?? "";
+    if (config.smtp.smtp_from) env.GOTRUE_SMTP_ADMIN_EMAIL = config.smtp.smtp_from;
+    if (config.smtp.smtp_from_name) env.GOTRUE_SMTP_SENDER_NAME = config.smtp.smtp_from_name;
+  }
+  for (const [name, provider] of Object.entries(config.providers)) {
+    const prefix = `GOTRUE_EXTERNAL_${name.toUpperCase()}`;
+    env[`${prefix}_ENABLED`] = String(provider.enabled);
+    env[`${prefix}_CLIENT_ID`] = provider.client_id;
+    env[`${prefix}_SECRET`] = provider.secret;
+    env[`${prefix}_REDIRECT_URI`] = `${config.gotrueUrl.replace(/\/$/, "")}/callback`;
+  }
+  // GoTrue downloads templates when it sends an email.
+  const studio = process.env.LITEBASE_TEMPLATE_BASE_URL?.replace(/\/$/, "");
+  if (studio) {
+    for (const [type, subject] of Object.entries(config.templateSubjects)) {
+      env[`GOTRUE_MAILER_TEMPLATES_${type.toUpperCase()}`] =
+        `${studio}/api/public/email-templates/${config.id}/${type}`;
+      env[`GOTRUE_MAILER_SUBJECTS_${type.toUpperCase()}`] = subject;
+    }
+  }
+  return env;
+}
+
+export function gotrueEnv(config: ServiceConfig): Env {
+  return {
+    GOTRUE_API_HOST: "0.0.0.0",
+    PORT: "9999",
+    API_EXTERNAL_URL: config.gotrueUrl,
+    GOTRUE_DB_DRIVER: "postgres",
+    GOTRUE_DB_DATABASE_URL: `${dbUrl(config, "auth")}?search_path=auth`,
+    GOTRUE_JWT_SECRET: config.jwtSecret,
+    GOTRUE_JWT_AUD: "authenticated",
+    GOTRUE_JWT_DEFAULT_GROUP_NAME: "authenticated",
+    GOTRUE_JWT_ADMIN_ROLES: "service_role",
+    GOTRUE_SITE_URL: process.env.GOTRUE_SITE_URL ?? "http://localhost:3000",
+    GOTRUE_EXTERNAL_EMAIL_ENABLED: "true",
+    GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED: "true",
+    GOTRUE_MAILER_OTP_LENGTH: "6",
+    GOTRUE_MAILER_OTP_EXP: "600",
+    ...gotrueSettingsEnv(config),
+  };
+}
+
+export function postgrestEnv(config: ServiceConfig): Env {
+  return {
+    PGRST_DB_URI: dbUrl(config, "rest"),
+    PGRST_JWT_SECRET: config.jwtSecret,
+    PGRST_DB_ANON_ROLE: "anon",
+    // New projects have no storage or graphql_public schema.
+    PGRST_DB_SCHEMAS: config.passwords ? "public" : "public,storage,graphql_public",
+    PGRST_DB_EXTRA_SEARCH_PATH: "public",
+  };
+}
+
+export const toEnvList = (env: Env): string[] =>
+  Object.entries(env).map(([key, value]) => {
+    if (/[\r\n\0]/.test(value)) throw new Error(`${key} must be a single line`);
+    return `${key}=${value}`;
+  });
+
+/** Keeps everything already set, including settings added by hand. */
+export function mergeEnvList(current: readonly string[], changes: Env): string[] {
+  const kept = current.filter((line) => !((line.split("=", 1)[0] ?? "") in changes));
+  return [...kept, ...toEnvList(changes)];
+}

@@ -1,21 +1,18 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { queryOne } from "@/lib/db";
+import { publicProject } from "@/lib/project-view";
 import { stopProjectContainers } from "@/lib/docker";
-import type { ApiResponse, Project } from "@/lib/types";
+import type { ApiResponse, Project, PublicProject } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
 // POST /api/studio/projects/[id]/pause
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "POST")) return viewerBlockedResponse();
   try {
     const { id } = await params;
     const project = await queryOne<Project>(
@@ -30,19 +27,16 @@ export async function POST(
       );
     }
 
-    if (project.status === "paused") {
+    if (project.status !== "active") {
       return NextResponse.json(
-        { success: false, error: "Project is already paused" } satisfies ApiResponse,
+        { success: false, error: "Only an active project can be paused" } satisfies ApiResponse,
         { status: 400 },
       );
     }
 
     // Stop containers
-    try {
-      await stopProjectContainers(project.name);
-    } catch {
-      // Continue — container might already be stopped
-    }
+    // Throws unless both services are really stopped.
+    await stopProjectContainers(project.name);
 
     // Update status
     const updated = await queryOne<Project>(
@@ -51,7 +45,7 @@ export async function POST(
     );
 
     return NextResponse.json(
-      { success: true, data: updated } satisfies ApiResponse<Project | null>,
+      { success: true, data: updated ? publicProject(updated) : null } satisfies ApiResponse<PublicProject | null>,
     );
   } catch (error: unknown) {
     const message =
@@ -62,3 +56,5 @@ export async function POST(
     );
   }
 }
+
+export const POST = withAccess("admin", handlePOST);

@@ -25,6 +25,7 @@ import {
   DialogTitle,
   DialogClose,
 } from "@/components/ui/dialog";
+import { ProvidersCard } from "@/components/studio/auth/providers-card";
 import { useAuthSettings } from "@/hooks/use-auth-settings";
 import type { ApiResponse, UpdateAuthSettingsRequest } from "@/lib/types";
 
@@ -78,15 +79,17 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
 
   // General settings state
   const [enableSignup, setEnableSignup] = useState(true);
-  const [autoConfirm, setAutoConfirm] = useState(true);
+  const [autoConfirm, setAutoConfirm] = useState(false);
   const [jwtExpiry, setJwtExpiry] = useState("3600");
   const [generalSaving, setGeneralSaving] = useState(false);
   const [generalMessage, setGeneralMessage] = useState<string | null>(null);
+  const [generalFailed, setGeneralFailed] = useState(false);
 
   // Redirect URLs state
   const [redirectUrls, setRedirectUrls] = useState<string[]>([]);
   const [newUrl, setNewUrl] = useState("");
   const [redirectSaving, setRedirectSaving] = useState(false);
+  const [redirectError, setRedirectError] = useState<string | null>(null);
 
   // SMTP state
   const [smtpHost, setSmtpHost] = useState("");
@@ -143,6 +146,7 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
   const handleSaveGeneral = async () => {
     setGeneralSaving(true);
     setGeneralMessage(null);
+    setGeneralFailed(false);
     try {
       await saveSettings({
         auth_enable_signup: enableSignup,
@@ -152,6 +156,7 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
       setGeneralMessage("Settings saved");
       setTimeout(() => setGeneralMessage(null), 3000);
     } catch (err: unknown) {
+      setGeneralFailed(true);
       setGeneralMessage(
         err instanceof Error ? err.message : "Failed to save",
       );
@@ -165,12 +170,13 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
     if (!newUrl.trim()) return;
     const updated = [...redirectUrls, newUrl.trim()];
     setRedirectSaving(true);
+    setRedirectError(null);
     try {
       await saveSettings({ auth_redirect_urls: updated });
       setRedirectUrls(updated);
       setNewUrl("");
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      setRedirectError(err instanceof Error ? err.message : "Failed to save");
     } finally {
       setRedirectSaving(false);
     }
@@ -179,11 +185,12 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
   const handleRemoveUrl = async (index: number) => {
     const updated = redirectUrls.filter((_, i) => i !== index);
     setRedirectSaving(true);
+    setRedirectError(null);
     try {
       await saveSettings({ auth_redirect_urls: updated });
       setRedirectUrls(updated);
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      setRedirectError(err instanceof Error ? err.message : "Failed to save");
     } finally {
       setRedirectSaving(false);
     }
@@ -284,7 +291,8 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
             <div>
               <p className="text-sm font-medium">Auto-confirm Emails</p>
               <p className="text-xs text-muted-foreground">
-                Automatically confirm new user emails
+                Lets people sign up with an email address they have not proved is theirs.
+                Keep this off unless you only test locally.
               </p>
             </div>
             <ToggleSwitch
@@ -320,8 +328,8 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
               Save
             </Button>
             {generalMessage && (
-              <span className="text-xs text-muted-foreground flex items-center gap-1">
-                <Check className="h-3 w-3 text-[#00ff88]" />
+              <span role="status" className={`text-xs flex items-center gap-1 ${generalFailed ? "text-destructive" : "text-muted-foreground"}`}>
+                {!generalFailed && <Check className="h-3 w-3 text-[#00ff88]" />}
                 {generalMessage}
               </span>
             )}
@@ -386,8 +394,13 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
               Add
             </Button>
           </div>
+          {redirectError && (
+            <p role="alert" className="text-xs text-destructive">{redirectError}</p>
+          )}
         </CardContent>
       </Card>
+
+      {settings && <ProvidersCard settings={settings} save={saveSettings} />}
 
       {/* SMTP Configuration */}
       <Card className="border-border/50">

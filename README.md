@@ -6,8 +6,6 @@ PostgreSQL + Auth + REST API + Admin Dashboard in a single `docker compose up`.
 
 > Supabase needs 13 containers and 2GB+ RAM. LiteBase needs 5 containers and ~340MB.
 
-**Live Demo**: [litebase.clawlabz.xyz](https://litebase.clawlabz.xyz) (login: `demo` / `demo123`, read-only)
-
 ## Quick Start
 
 ```bash
@@ -73,7 +71,8 @@ const { data } = await supabase.from('todos').select('*')
 ### Multi-Project
 
 Each project gets its own:
-- PostgreSQL database (isolated)
+- PostgreSQL database with its own accounts, which cannot connect to other projects' databases.
+  Projects created before this release still use a shared account; see [the upgrade guide](docs/UPGRADE-ISOLATION.md)
 - GoTrue auth instance (independent users)
 - PostgREST API instance
 - JWT keys (anon + service_role)

@@ -2,7 +2,8 @@ import { cookies } from "next/headers";
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/studio/app-sidebar";
 import { Header } from "@/components/studio/header";
-import { getSessionRole } from "@/lib/session";
+import { redirect } from "next/navigation";
+import { readSession, SESSION_COOKIE } from "@/lib/session";
 
 export default async function DashboardLayout({
   children,
@@ -10,11 +11,12 @@ export default async function DashboardLayout({
   children: React.ReactNode;
 }) {
   const cookieStore = await cookies();
-  const role = getSessionRole(cookieStore);
+  const role = readSession(cookieStore.get(SESSION_COOKIE)?.value);
+  if (!role) redirect("/login");
 
   return (
     <SidebarProvider>
-      <AppSidebar />
+      <AppSidebar role={role} />
       <SidebarInset>
         {role === "viewer" && (
           <div className="bg-amber-100 border-b border-amber-300 px-4 py-2 text-center text-sm text-amber-900">

@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
-import { query } from "@/lib/db";
+import { withAccess } from "@/lib/access";
+import { errorResponse } from "@/lib/projects";
+import { setTemplate } from "@/lib/template-store";
 import {
   DEFAULT_TEMPLATES,
   EMAIL_TEMPLATE_TYPES,
@@ -16,12 +15,10 @@ import type { ApiResponse } from "@/lib/types";
 // Delete custom template, reverting to default
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   _request: Request,
   { params }: { params: Promise<{ id: string; type: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "POST")) return viewerBlockedResponse();
   try {
     const { id, type } = await params;
 
@@ -35,25 +32,18 @@ export async function POST(
       );
     }
 
-    // Delete the custom template
-    await query(
-      "DELETE FROM email_templates WHERE project_id = $1 AND template_type = $2",
-      [id, type],
-    );
-
-    // Return the default template
     const templateType = type as EmailTemplateType;
-    const defaultTemplate = DEFAULT_TEMPLATES[templateType];
+    await setTemplate(id, templateType, null);
 
     return NextResponse.json(
-      { success: true, data: defaultTemplate } satisfies ApiResponse<EmailTemplate>,
+      {
+        success: true,
+        data: DEFAULT_TEMPLATES[templateType],
+      } satisfies ApiResponse<EmailTemplate>,
     );
   } catch (error: unknown) {
-    const message =
-      error instanceof Error ? error.message : "Failed to reset template";
-    return NextResponse.json(
-      { success: false, error: message } satisfies ApiResponse,
-      { status: 500 },
-    );
+    return errorResponse(error, "Failed to reset template");
   }
 }
+
+export const POST = withAccess("admin", handlePOST);

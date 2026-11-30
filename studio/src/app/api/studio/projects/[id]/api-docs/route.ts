@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { currentRole, withAccess } from "@/lib/access";
 import { queryOne, queryProjectDb } from "@/lib/db";
 import type { ApiResponse } from "@/lib/types";
 
@@ -24,15 +25,14 @@ interface ApiDocsPayload {
   readonly tables: readonly ApiDocsTable[];
   readonly api_url: string;
   readonly anon_key: string;
-  readonly service_role_key: string;
 }
 
 // ---------------------------------------------------------------------------
 // GET /api/studio/projects/[id]/api-docs
 // ---------------------------------------------------------------------------
 
-export async function GET(
-  _request: Request,
+async function handleGET(
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
@@ -41,11 +41,10 @@ export async function GET(
     const project = await queryOne<{
       database_name: string;
       anon_key: string;
-      service_role_key: string;
       postgrest_port: number;
       postgrest_url: string | null;
     }>(
-      "SELECT database_name, anon_key, service_role_key, postgrest_port, postgrest_url FROM projects WHERE id = $1",
+      "SELECT database_name, anon_key, postgrest_port, postgrest_url FROM projects WHERE id = $1",
       [id],
     );
 
@@ -153,8 +152,7 @@ export async function GET(
     const payload: ApiDocsPayload = {
       tables,
       api_url: apiUrl,
-      anon_key: project.anon_key,
-      service_role_key: project.service_role_key,
+      anon_key: currentRole(request) === "admin" ? project.anon_key : "your-anon-key",
     };
 
     return NextResponse.json(
@@ -170,3 +168,5 @@ export async function GET(
     );
   }
 }
+
+export const GET = withAccess("demo", handleGET);

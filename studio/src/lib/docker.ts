@@ -1,4 +1,12 @@
 import Docker from "dockerode";
+import {
+  gotrueEnv,
+  mergeEnvList,
+  postgrestEnv,
+  toEnvList,
+  type Env,
+  type ServiceConfig,
+} from "@/lib/service-env";
 
 // ---------------------------------------------------------------------------
 // Docker client
@@ -29,159 +37,209 @@ const docker =
       })
     : new Docker({ socketPath: "/var/run/docker.sock" });
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-export interface ProjectContainerConfig {
-  readonly id: string;
-  readonly name: string;
-  readonly dbName: string;
-  readonly jwtSecret: string;
-  readonly gotruePort: number;
-  readonly postgrestPort: number;
-  readonly gotrueUrl?: string;
-}
-
 export type ContainerStatus = "running" | "stopped" | "not_found";
 
+// Fixed versions: "latest" could change a running product on a restart.
+const GOTRUE_IMAGE = process.env.LITEBASE_GOTRUE_IMAGE ?? "supabase/gotrue:v2.158.1";
+const POSTGREST_IMAGE = process.env.LITEBASE_POSTGREST_IMAGE ?? "postgrest/postgrest:v14.1";
+// Docker bypasses host firewalls such as ufw, so never publish to every address.
+const bindIp = () => process.env.LITEBASE_SERVICE_BIND_IP ?? "127.0.0.1";
+
 // ---------------------------------------------------------------------------
-// Port allocation helpers
+// Ports
 // ---------------------------------------------------------------------------
 
 const GOTRUE_PORT_BASE = 9900;
 const POSTGREST_PORT_BASE = 3100;
+const PORT_RANGE = 99;
 
-/**
- * Derive deterministic ports from a numeric project index.
- * In practice the caller should pass the row count / sequence from the DB.
- */
-export function derivePortsFromIndex(index: number): {
-  readonly gotruePort: number;
-  readonly postgrestPort: number;
-} {
-  return {
-    gotruePort: GOTRUE_PORT_BASE + index,
-    postgrestPort: POSTGREST_PORT_BASE + index,
-  };
+/** The first port pair no project uses. Counting projects would reuse a live port. */
+export function nextFreePorts(
+  used: readonly { readonly gotrue_port: number; readonly postgrest_port: number }[],
+): { readonly gotruePort: number; readonly postgrestPort: number } {
+  const taken = new Set(used.flatMap((p) => [p.gotrue_port, p.postgrest_port]));
+  for (let i = 0; i < PORT_RANGE; i++) {
+    const gotruePort = GOTRUE_PORT_BASE + i;
+    const postgrestPort = POSTGREST_PORT_BASE + i;
+    if (!taken.has(gotruePort) && !taken.has(postgrestPort)) return { gotruePort, postgrestPort };
+  }
+  throw new Error("No free service ports are left");
 }
 
-// ---------------------------------------------------------------------------
-// Container names
-// ---------------------------------------------------------------------------
+const gotrueContainerName = (project: string) => `litebase-gotrue-${project}`;
+const postgrestContainerName = (project: string) => `litebase-postgrest-${project}`;
 
-function gotrueContainerName(projectName: string): string {
-  return `litebase-gotrue-${projectName}`;
-}
-
-function postgrestContainerName(projectName: string): string {
-  return `litebase-postgrest-${projectName}`;
-}
-
-// ---------------------------------------------------------------------------
-// Ensure the litebase Docker network exists
-// ---------------------------------------------------------------------------
+const statusCode = (error: unknown) => (error as { statusCode?: number } | null)?.statusCode;
 
 async function ensureNetwork(): Promise<void> {
-  const networks = await docker.listNetworks({
-    filters: { name: ["litebase"] },
-  });
-  const exists = networks.some((n) => n.Name === "litebase");
-  if (!exists) {
+  const networks = await docker.listNetworks({ filters: { name: ["litebase"] } });
+  if (!networks.some((n) => n.Name === "litebase")) {
     await docker.createNetwork({ Name: "litebase", Driver: "bridge" });
   }
 }
 
-// ---------------------------------------------------------------------------
-// Build database connection URL for containers on the Docker network
-// ---------------------------------------------------------------------------
+async function ensureImage(image: string): Promise<void> {
+  try {
+    await docker.getImage(image).inspect();
+    return;
+  } catch (error) {
+    if (statusCode(error) !== 404) throw error;
+  }
+  const stream = await docker.pull(image);
+  await new Promise<void>((resolve, reject) => {
+    docker.modem.followProgress(stream, (error) => (error ? reject(error) : resolve()));
+  });
+}
 
-function buildDbUrl(dbName: string): string {
-  const host = process.env.PG_HOST ?? "localhost";
-  const port = process.env.PG_PORT ?? "5432";
-  const user = process.env.PG_USER ?? "postgres";
-  const password = process.env.PG_PASSWORD ?? "postgres";
-  return `postgresql://${user}:${password}@${host}:${port}/${dbName}`;
+const CHECKS = 5;
+const checkInterval = () => Number(process.env.LITEBASE_START_CHECK_MS ?? 1000);
+
+/** Started is not enough: a wrong password or failed migration stops it seconds later. */
+async function waitUntilStable(container: Docker.Container, label: string): Promise<void> {
+  for (let i = 0; i < CHECKS; i++) {
+    await new Promise((resolve) => setTimeout(resolve, checkInterval()));
+    const info = await container.inspect();
+    if (!info.State.Running || info.RestartCount > 0) {
+      throw new Error(`${label} stopped right after it started. Check its container logs.`);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Create containers for a project
+// Create
 // ---------------------------------------------------------------------------
 
-export async function createProjectContainers(
-  config: ProjectContainerConfig,
-): Promise<{
+async function startService(options: {
+  readonly name: string;
+  readonly image: string;
+  readonly env: Env;
+  readonly innerPort: number;
+  readonly hostPort: number;
+  readonly label: string;
+  readonly extraNetworks: readonly string[];
+}): Promise<string> {
+  await ensureImage(options.image);
+  const port = `${options.innerPort}/tcp`;
+  const container = await docker.createContainer({
+    Image: options.image,
+    name: options.name,
+    Env: toEnvList(options.env),
+    ExposedPorts: { [port]: {} },
+    HostConfig: {
+      PortBindings: { [port]: [{ HostIp: bindIp(), HostPort: String(options.hostPort) }] },
+      NetworkMode: "litebase",
+      RestartPolicy: { Name: "unless-stopped" },
+    },
+  });
+  for (const network of options.extraNetworks) {
+    await docker.getNetwork(network).connect({ Container: container.id });
+  }
+  await container.start();
+  await waitUntilStable(container, options.label);
+  return container.id;
+}
+
+/**
+ * Creates both services. A failure is thrown, never hidden: the caller cleans up.
+ * Nothing is removed here, so a name that is already in use is left alone.
+ */
+export async function createProjectContainers(config: ServiceConfig): Promise<{
   readonly gotrueContainerId: string;
   readonly postgrestContainerId: string;
 }> {
   await ensureNetwork();
-
-  const dbUrl = buildDbUrl(config.dbName);
-  const siteUrl = process.env.GOTRUE_SITE_URL ?? "http://localhost:3000";
-  const apiExternalUrl = config.gotrueUrl ?? `http://localhost:${config.gotruePort}`;
-
-  // --- GoTrue container ---
-  const gotrue = await docker.createContainer({
-    Image: "supabase/gotrue:v2.158.1",
+  // Lets apps on these networks reach GoTrue by name, without a public port.
+  const extraNetworks = (process.env.LITEBASE_GOTRUE_NETWORKS ?? "")
+    .split(",").map((n) => n.trim()).filter(Boolean);
+  const gotrueContainerId = await startService({
     name: gotrueContainerName(config.name),
-    Env: [
-      `GOTRUE_DB_DATABASE_URL=${dbUrl}?search_path=auth`,
-      `GOTRUE_DB_DRIVER=postgres`,
-      `GOTRUE_JWT_SECRET=${config.jwtSecret}`,
-      `GOTRUE_JWT_EXP=3600`,
-      `GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated`,
-      `GOTRUE_SITE_URL=${siteUrl}`,
-      `API_EXTERNAL_URL=${apiExternalUrl}`,
-      `GOTRUE_EXTERNAL_EMAIL_ENABLED=true`,
-      `GOTRUE_MAILER_AUTOCONFIRM=true`,
-      `GOTRUE_DISABLE_SIGNUP=false`,
-      `GOTRUE_SMS_AUTOCONFIRM=true`,
-      `GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED=false`,
-      `GOTRUE_SMTP_HOST=${process.env.GOTRUE_SMTP_HOST ?? ""}`,
-      `GOTRUE_SMTP_PORT=${process.env.GOTRUE_SMTP_PORT ?? "587"}`,
-      `GOTRUE_SMTP_USER=${process.env.GOTRUE_SMTP_USER ?? ""}`,
-      `GOTRUE_SMTP_PASS=${process.env.GOTRUE_SMTP_PASS ?? ""}`,
-      `GOTRUE_SMTP_ADMIN_EMAIL=${process.env.GOTRUE_SMTP_ADMIN_EMAIL ?? "noreply@litebase.dev"}`,
-    ],
-    ExposedPorts: { "9999/tcp": {} },
-    HostConfig: {
-      PortBindings: {
-        "9999/tcp": [{ HostPort: String(config.gotruePort) }],
-      },
-      NetworkMode: "litebase",
-      RestartPolicy: { Name: "unless-stopped" },
-    },
+    image: GOTRUE_IMAGE,
+    env: gotrueEnv(config),
+    innerPort: 9999,
+    hostPort: config.gotruePort,
+    label: "GoTrue",
+    extraNetworks,
   });
-
-  // --- PostgREST container ---
-  const postgrest = await docker.createContainer({
-    Image: "postgrest/postgrest:latest",
+  const postgrestContainerId = await startService({
     name: postgrestContainerName(config.name),
-    Env: [
-      `PGRST_DB_URI=${dbUrl}`,
-      `PGRST_JWT_SECRET=${config.jwtSecret}`,
-      `PGRST_DB_ANON_ROLE=anon`,
-      `PGRST_DB_SCHEMAS=public,storage,graphql_public`,
-      `PGRST_DB_EXTRA_SEARCH_PATH=public,extensions`,
-    ],
-    ExposedPorts: { "3000/tcp": {} },
-    HostConfig: {
-      PortBindings: {
-        "3000/tcp": [{ HostPort: String(config.postgrestPort) }],
-      },
-      NetworkMode: "litebase",
-      RestartPolicy: { Name: "unless-stopped" },
-    },
+    image: POSTGREST_IMAGE,
+    env: postgrestEnv(config),
+    innerPort: 3000,
+    hostPort: config.postgrestPort,
+    label: "PostgREST",
+    extraNetworks: [],
   });
+  return { gotrueContainerId, postgrestContainerId };
+}
 
-  // Start both
-  await gotrue.start();
-  await postgrest.start();
+/** Whether either name is taken, so creating a project never touches someone else's container. */
+export async function projectContainersExist(projectName: string): Promise<boolean> {
+  for (const name of [gotrueContainerName(projectName), postgrestContainerName(projectName)]) {
+    if ((await getContainerStatus(name)) !== "not_found") return true;
+  }
+  return false;
+}
 
-  return {
-    gotrueContainerId: gotrue.id,
-    postgrestContainerId: postgrest.id,
-  };
+// ---------------------------------------------------------------------------
+// Apply new sign-in settings
+// ---------------------------------------------------------------------------
+
+/**
+ * Replaces GoTrue, because a restart does not read new settings. Its image,
+ * ports, networks, labels and settings added by hand stay the same. If the new
+ * container does not stay up, the old one is put back.
+ */
+export async function replaceGotrue(projectName: string, changes: Env): Promise<string> {
+  const name = gotrueContainerName(projectName);
+  const backupName = `${name}-previous`;
+  const info = await docker.getContainer(name).inspect();
+  // By ID: the name is about to belong to the replacement.
+  const old = docker.getContainer(info.Id);
+  if ((await getContainerStatus(backupName)) !== "not_found") {
+    throw new Error(`${backupName} exists from an earlier change. Check it, then remove it.`);
+  }
+  const wasRunning = info.State.Running;
+  const networks = info.NetworkSettings.Networks ?? {};
+  const mainNetwork = info.HostConfig.NetworkMode;
+
+  // Checked before anything is stopped.
+  const env = mergeEnvList(info.Config.Env ?? [], changes);
+
+  await old.rename({ name: backupName });
+  let replacement: Docker.Container | null = null;
+  try {
+    if (wasRunning) await old.stop();
+    replacement = await docker.createContainer({
+      Image: info.Config.Image,
+      name,
+      Env: env,
+      Cmd: info.Config.Cmd,
+      Entrypoint: info.Config.Entrypoint,
+      User: info.Config.User,
+      WorkingDir: info.Config.WorkingDir,
+      Labels: info.Config.Labels,
+      ExposedPorts: info.Config.ExposedPorts,
+      HostConfig: info.HostConfig,
+    });
+    for (const [network, settings] of Object.entries(networks)) {
+      if (network === mainNetwork) continue;
+      await docker.getNetwork(network).connect({
+        Container: replacement.id,
+        EndpointConfig: { Aliases: settings?.Aliases ?? undefined },
+      });
+    }
+    if (wasRunning) {
+      await replacement.start();
+      await waitUntilStable(replacement, "GoTrue");
+    }
+  } catch (error) {
+    await replacement?.remove({ force: true });
+    await old.rename({ name });
+    if (wasRunning) await old.start();
+    throw error;
+  }
+  await old.remove();
+  return replacement.id;
 }
 
 // ---------------------------------------------------------------------------
@@ -200,11 +258,8 @@ async function safeStopContainer(name: string): Promise<void> {
     const container = docker.getContainer(name);
     await container.stop();
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : "";
-    // Ignore if container is already stopped or not found
-    if (!msg.includes("is not running") && !msg.includes("No such container")) {
-      throw error;
-    }
+    // 304: already stopped. 404: does not exist.
+    if (statusCode(error) !== 304 && statusCode(error) !== 404) throw error;
   }
 }
 
@@ -224,10 +279,8 @@ async function safeStartContainer(name: string): Promise<void> {
     const container = docker.getContainer(name);
     await container.start();
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : "";
-    if (!msg.includes("is already started") && !msg.includes("No such container")) {
-      throw error;
-    }
+    // 304: already started. A missing container is a real failure.
+    if (statusCode(error) !== 304) throw error;
   }
 }
 
@@ -248,10 +301,7 @@ async function safeRemoveContainer(name: string): Promise<void> {
     // Force remove (stops + removes)
     await container.remove({ force: true });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : "";
-    if (!msg.includes("No such container")) {
-      throw error;
-    }
+    if (statusCode(error) !== 404) throw error;
   }
 }
 
@@ -267,10 +317,7 @@ export async function getContainerStatus(
     const info = await container.inspect();
     return info.State.Running ? "running" : "stopped";
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : "";
-    if (msg.includes("No such container") || msg.includes("404")) {
-      return "not_found";
-    }
+    if (statusCode(error) === 404) return "not_found";
     throw error;
   }
 }

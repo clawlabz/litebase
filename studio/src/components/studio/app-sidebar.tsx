@@ -41,18 +41,21 @@ import { Button } from "@/components/ui/button";
 import { CreateProjectDialog } from "@/components/studio/create-project-dialog";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectStatus } from "@/lib/types";
+import type { StudioRole } from "@/lib/session";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function StatusDot({ status }: { readonly status: ProjectStatus }) {
+function StatusDot({ status }: { readonly status: ProjectStatus | undefined }) {
   const color =
     status === "active"
       ? "bg-[#00ff88]"
       : status === "paused"
         ? "bg-yellow-500"
-        : "bg-zinc-500";
+        : status === "error"
+          ? "bg-red-500"
+          : "bg-zinc-500";
   return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${color}`} />;
 }
 
@@ -75,7 +78,7 @@ const TOOL_NAV = [
 // Sidebar
 // ---------------------------------------------------------------------------
 
-export function AppSidebar() {
+export function AppSidebar({ role }: { readonly role: StudioRole }) {
   const pathname = usePathname();
   const router = useRouter();
   const { projects, refetch } = useProjects();
@@ -121,7 +124,7 @@ export function AppSidebar() {
               }
             >
               <div className="flex min-w-0 items-center gap-2">
-                <StatusDot status={currentProject?.status ?? "inactive"} />
+                <StatusDot status={currentProject?.status} />
                 <span className="truncate">
                   {currentProject?.display_name ?? "Select project"}
                 </span>
@@ -216,10 +219,13 @@ export function AppSidebar() {
       <SidebarFooter>
         <SidebarSeparator />
         <SidebarMenu>
-          {/* New project button */}
-          <SidebarMenuItem className="group-data-[collapsible=icon]:hidden">
-            <CreateProjectDialog onCreated={refetch} />
-          </SidebarMenuItem>
+          {/* New project button — admin only */}
+          {role === "admin" && (
+            <SidebarMenuItem className="group-data-[collapsible=icon]:hidden">
+              <CreateProjectDialog onCreated={refetch} />
+            </SidebarMenuItem>
+          )}
+
 
           {/* Sign out */}
           <SidebarMenuItem>

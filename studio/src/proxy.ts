@@ -1,38 +1,18 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { readSession, SESSION_COOKIE } from "@/lib/session";
 
-const SESSION_COOKIE = "litebase_session";
-
-const PUBLIC_PATHS = ["/login", "/api/auth/login"] as const;
-
+// Only sends signed-out browsers to the login page. Each API handler checks
+// access itself (see lib/access.ts), so API requests pass through here.
 export function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
-
-  // Allow public paths
-  const isPublic = PUBLIC_PATHS.some((path) => pathname.startsWith(path));
-  if (isPublic) {
+  if (readSession(request.cookies.get(SESSION_COOKIE)?.value)) {
     return NextResponse.next();
   }
-
-  // Allow static assets and Next.js internals
-  if (
-    pathname.startsWith("/_next") ||
-    pathname.startsWith("/favicon.ico") ||
-    pathname.includes(".")
-  ) {
-    return NextResponse.next();
-  }
-
-  // Check for session cookie
-  const session = request.cookies.get(SESSION_COOKIE);
-  if (!session?.value) {
-    const loginUrl = new URL("/login", request.url);
-    return NextResponse.redirect(loginUrl);
-  }
-
-  return NextResponse.next();
+  return NextResponse.redirect(new URL("/login", request.url));
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: [
+    "/((?!api/|login$|_next/static/|_next/image|favicon\\.ico$|[a-z-]+\\.svg$).*)",
+  ],
 };

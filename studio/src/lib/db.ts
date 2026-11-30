@@ -20,6 +20,12 @@ const metaPool = new Pool({
       : undefined,
 });
 
+// Without this, losing an idle connection (a database restart, for example)
+// would stop the whole Studio process. The pool opens a new one when needed.
+metaPool.on("error", (error) => {
+  console.error("Lost an idle metadata database connection:", error.message);
+});
+
 // ---------------------------------------------------------------------------
 // Query helpers
 // ---------------------------------------------------------------------------
@@ -56,12 +62,15 @@ export async function queryOne<T extends Record<string, any> = Record<string, un
 // Connect to a *specific* project database (for admin operations)
 // ---------------------------------------------------------------------------
 
-export function createProjectPool(dbName: string): Pool {
-  return new Pool({
+export function createProjectPool(
+  dbName: string,
+  account?: { readonly user: string; readonly password: string },
+): Pool {
+  const pool = new Pool({
     host: process.env.PG_HOST ?? "localhost",
     port: Number(process.env.PG_PORT ?? 5432),
-    user: process.env.PG_USER ?? "postgres",
-    password: process.env.PG_PASSWORD ?? "postgres",
+    user: account?.user ?? process.env.PG_USER ?? "postgres",
+    password: account?.password ?? process.env.PG_PASSWORD ?? "postgres",
     database: dbName,
     max: 5,
     idleTimeoutMillis: 10_000,
@@ -71,6 +80,10 @@ export function createProjectPool(dbName: string): Pool {
         ? { rejectUnauthorized: false }
         : undefined,
   });
+  pool.on("error", (error) => {
+    console.error("Lost an idle project database connection:", error.message);
+  });
+  return pool;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

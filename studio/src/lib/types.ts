@@ -2,7 +2,7 @@
 // Shared types for the LiteBase Studio project management system
 // ---------------------------------------------------------------------------
 
-export type ProjectStatus = "active" | "paused" | "inactive";
+export type ProjectStatus = "creating" | "active" | "paused" | "deleting" | "error";
 
 export interface Project {
   readonly id: string;
@@ -21,9 +21,27 @@ export interface Project {
   readonly status: ProjectStatus;
   readonly created_at: string;
   readonly updated_at: string;
+  /** NULL for older projects, which still use the shared database account. */
+  readonly db_owner_password: string | null;
+  readonly db_auth_password: string | null;
+  readonly db_rest_password: string | null;
 }
 
-export interface ProjectWithStats extends Project {
+/** The only project fields the API returns. See lib/project-view.ts. */
+export type PublicProject = Pick<
+  Project,
+  | "id" | "name" | "display_name" | "database_name" | "gotrue_port" | "postgrest_port"
+  | "gotrue_url" | "postgrest_url" | "status" | "created_at" | "updated_at"
+>;
+
+/** Returned once, to the administrator who created the project. */
+export interface CreatedProject extends PublicProject {
+  readonly anon_key: string;
+  readonly service_role_key: string;
+  readonly database_url: string;
+}
+
+export interface ProjectWithStats extends PublicProject {
   readonly table_count: number;
   readonly user_count: number;
   readonly db_size: string;
@@ -36,6 +54,7 @@ export interface CreateProjectRequest {
   readonly displayName: string;
   readonly gotrueUrl?: string;
   readonly postgrestUrl?: string;
+  readonly siteUrl?: string;
 }
 
 export interface UpdateProjectRequest {
@@ -137,11 +156,7 @@ export interface UpdateAuthUserRequest {
   readonly banned_until?: string | null;
 }
 
-export interface AuthSettings {
-  readonly auth_enable_signup: boolean;
-  readonly auth_autoconfirm: boolean;
-  readonly auth_jwt_expiry: number;
-  readonly auth_redirect_urls: readonly string[];
+export interface SmtpConfig {
   readonly smtp_host: string | null;
   readonly smtp_port: number;
   readonly smtp_user: string | null;
@@ -150,7 +165,36 @@ export interface AuthSettings {
   readonly smtp_from_name: string | null;
 }
 
+export type AuthProviderName = "google" | "apple";
+
+export interface AuthProvider {
+  readonly enabled: boolean;
+  readonly client_id: string;
+  readonly secret: string;
+}
+
+export type AuthProviders = Partial<Record<AuthProviderName, AuthProvider>>;
+
+/** What the API returns: never the secret itself. */
+export type AuthProvidersView = Partial<
+  Record<AuthProviderName, { readonly enabled: boolean; readonly client_id: string; readonly has_secret: boolean }>
+>;
+
+export interface AuthSettings extends SmtpConfig {
+  readonly site_url: string | null;
+  readonly auth_providers: AuthProvidersView;
+  readonly auth_enable_signup: boolean;
+  readonly auth_autoconfirm: boolean;
+  readonly auth_jwt_expiry: number;
+  readonly auth_redirect_urls: readonly string[];
+}
+
 export interface UpdateAuthSettingsRequest {
+  readonly site_url?: string | null;
+  /** Leave out a secret to keep the saved one. */
+  readonly auth_providers?: Partial<
+    Record<AuthProviderName, { readonly enabled: boolean; readonly client_id: string; readonly secret?: string }>
+  >;
   readonly auth_enable_signup?: boolean;
   readonly auth_autoconfirm?: boolean;
   readonly auth_jwt_expiry?: number;

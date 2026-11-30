@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { withAccess } from "@/lib/access";
 import { query } from "@/lib/db";
 import type { ApiResponse } from "@/lib/types";
 
@@ -15,7 +16,7 @@ export interface QueryHistoryRow {
   readonly created_at: string;
 }
 
-export async function GET(
+async function handleGET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -43,3 +44,5 @@ export async function GET(
     );
   }
 }
+
+export const GET = withAccess("admin", handleGET);

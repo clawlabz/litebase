@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { withAccess } from "@/lib/access";
 import { queryOne, queryProjectDb, createProjectPool } from "@/lib/db";
 import type { ApiResponse } from "@/lib/types";
 
@@ -248,7 +249,7 @@ async function getActivityStats(dbName: string): Promise<ActivityStats> {
 // GET /api/studio/projects/[id]/dashboard
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handleGET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -315,3 +316,5 @@ export async function GET(
     );
   }
 }
+
+export const GET = withAccess("demo", handleGET);

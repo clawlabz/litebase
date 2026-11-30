@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { query, queryOne, createProjectPool } from "@/lib/db";
+import { ownerAccount } from "@/lib/projects";
 import type { ApiResponse, Project } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -23,13 +22,12 @@ interface SqlResult {
 
 const MAX_ROWS = 1000;
 
-const READ_ONLY_SQL_RE = /^(SELECT|WITH|EXPLAIN)\b/i;
 
 // ---------------------------------------------------------------------------
 // POST /api/studio/projects/[id]/sql — Execute SQL
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -50,12 +48,6 @@ export async function POST(
 
     sqlText = body.sql.trim();
 
-    // Viewers can only execute read-only SQL
-    const role = getSessionRole(await cookies());
-    if (role === "viewer" && !READ_ONLY_SQL_RE.test(sqlText)) {
-      return viewerBlockedResponse();
-    }
-
     // Look up the project to get its database name
     const project = await queryOne<Project>(
       "SELECT * FROM projects WHERE id = $1",
@@ -70,7 +62,8 @@ export async function POST(
     }
 
     // Execute query against the project database
-    const pool = createProjectPool(project.database_name);
+    // Runs as the project's own account, so it cannot reach other projects.
+    const pool = createProjectPool(project.database_name, ownerAccount(project));
     try {
       const result = await pool.query(sqlText);
       const durationMs = Math.round(performance.now() - startTime);
@@ -144,3 +137,5 @@ function saveHistory(
     // Silently ignore history save failures
   });
 }
+
+export const POST = withAccess("admin", handlePOST);

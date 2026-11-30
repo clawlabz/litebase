@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
+import { withAccess } from "@/lib/access";
 import { hash } from "bcryptjs";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
 import { queryOne, queryProjectDb } from "@/lib/db";
 import type {
   ApiResponse,
@@ -30,7 +28,7 @@ async function getDbName(projectId: string): Promise<string> {
 // GET /api/studio/projects/[id]/auth/users
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handleGET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -101,12 +99,10 @@ export async function GET(
 // POST /api/studio/projects/[id]/auth/users — create a new user
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "POST")) return viewerBlockedResponse();
   try {
     const { id } = await params;
     const dbName = await getDbName(id);
@@ -172,3 +168,7 @@ export async function POST(
     );
   }
 }
+
+export const GET = withAccess("admin", handleGET);
+
+export const POST = withAccess("admin", handlePOST);

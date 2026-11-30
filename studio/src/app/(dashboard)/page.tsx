@@ -25,27 +25,16 @@ import type { ProjectWithStats, ProjectStatus } from "@/lib/types";
 // Status helpers
 // ---------------------------------------------------------------------------
 
-function statusColor(status: ProjectStatus): string {
-  switch (status) {
-    case "active":
-      return "bg-[#00ff88]";
-    case "paused":
-      return "bg-yellow-500";
-    case "inactive":
-      return "bg-zinc-500";
-  }
-}
+const STATUS: Record<ProjectStatus, { readonly color: string; readonly label: string }> = {
+  creating: { color: "bg-zinc-500", label: "Creating" },
+  active: { color: "bg-[#00ff88]", label: "Running" },
+  paused: { color: "bg-yellow-500", label: "Paused" },
+  deleting: { color: "bg-zinc-500", label: "Deleting" },
+  error: { color: "bg-red-500", label: "Needs attention" },
+};
 
-function statusLabel(status: ProjectStatus): string {
-  switch (status) {
-    case "active":
-      return "Running";
-    case "paused":
-      return "Paused";
-    case "inactive":
-      return "Inactive";
-  }
-}
+const statusColor = (status: ProjectStatus) => STATUS[status].color;
+const statusLabel = (status: ProjectStatus) => STATUS[status].label;
 
 // ---------------------------------------------------------------------------
 // Project Card

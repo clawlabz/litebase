@@ -30,7 +30,6 @@ interface ApiDocsData {
   readonly tables: readonly ApiDocsTable[];
   readonly api_url: string;
   readonly anon_key: string;
-  readonly service_role_key: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { query, queryOne } from "@/lib/db";
 import nodemailer from "nodemailer";
 import {
@@ -17,12 +15,10 @@ import type { ApiResponse, Project } from "@/lib/types";
 // Send a preview email with sample data
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   request: Request,
   { params }: { params: Promise<{ id: string; type: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "POST")) return viewerBlockedResponse();
   try {
     const { id, type } = await params;
 
@@ -111,3 +107,5 @@ export async function POST(
     );
   }
 }
+
+export const POST = withAccess("admin", handlePOST);

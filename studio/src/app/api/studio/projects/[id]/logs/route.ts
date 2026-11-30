@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
+import { withAccess } from "@/lib/access";
 import { query, queryOne } from "@/lib/db";
 import { logEvent } from "@/lib/logger";
 import type { ApiResponse } from "@/lib/types";
@@ -62,7 +60,7 @@ async function verifyProject(projectId: string): Promise<boolean> {
 // GET /api/studio/projects/[id]/logs
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handleGET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -165,12 +163,10 @@ export async function GET(
 // POST /api/studio/projects/[id]/logs
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "POST")) return viewerBlockedResponse();
   try {
     const { id } = await params;
 
@@ -225,3 +221,7 @@ export async function POST(
     );
   }
 }
+
+export const GET = withAccess("admin", handleGET);
+
+export const POST = withAccess("admin", handlePOST);

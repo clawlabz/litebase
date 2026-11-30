@@ -1,16 +1,14 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
-import { query, queryOne, metaPool, createProjectPool } from "@/lib/db";
-import {
-  removeProjectContainers,
-  getContainerStatus,
-} from "@/lib/docker";
+import { withAccess } from "@/lib/access";
+import { queryOne, createProjectPool } from "@/lib/db";
+import { getContainerStatus } from "@/lib/docker";
+import { publicProject } from "@/lib/project-view";
+import { deleteProject, errorResponse } from "@/lib/projects";
 import type {
   ApiResponse,
   Project,
   ProjectWithStats,
+  PublicProject,
   UpdateProjectRequest,
 } from "@/lib/types";
 
@@ -18,7 +16,7 @@ import type {
 // GET /api/studio/projects/[id]
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handleGET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -74,7 +72,7 @@ export async function GET(
     }
 
     const enriched: ProjectWithStats = {
-      ...project,
+      ...publicProject(project),
       table_count: tableCount,
       user_count: userCount,
       db_size: dbSize,
@@ -99,12 +97,10 @@ export async function GET(
 // PATCH /api/studio/projects/[id]
 // ---------------------------------------------------------------------------
 
-export async function PATCH(
+async function handlePATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "PATCH")) return viewerBlockedResponse();
   try {
     const { id } = await params;
     const body = (await request.json()) as UpdateProjectRequest;
@@ -145,7 +141,7 @@ export async function PATCH(
     );
 
     return NextResponse.json(
-      { success: true, data: updated } satisfies ApiResponse<Project | null>,
+      { success: true, data: updated ? publicProject(updated) : null } satisfies ApiResponse<PublicProject | null>,
     );
   } catch (error: unknown) {
     const message =
@@ -161,12 +157,10 @@ export async function PATCH(
 // DELETE /api/studio/projects/[id]
 // ---------------------------------------------------------------------------
 
-export async function DELETE(
+async function handleDELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const role2 = getSessionRole(await cookies());
-  if (isViewerBlocked(role2, "DELETE")) return viewerBlockedResponse();
   try {
     const { id } = await params;
     const project = await queryOne<Project>(
@@ -180,39 +174,18 @@ export async function DELETE(
       );
     }
 
-    // 1. Stop + remove Docker containers
-    try {
-      await removeProjectContainers(project.name);
-    } catch {
-      // Continue even if Docker fails
-    }
-
-    // 2. Drop the project database
-    // Must close all connections first
-    try {
-      await metaPool.query(
-        `SELECT pg_terminate_backend(pid)
-         FROM pg_stat_activity
-         WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [project.database_name],
-      );
-      await metaPool.query(`DROP DATABASE IF EXISTS "${project.database_name}"`);
-    } catch {
-      // Continue even if drop fails
-    }
-
-    // 3. Delete project record
-    await query("DELETE FROM projects WHERE id = $1", [id]);
+    await deleteProject(project);
 
     return NextResponse.json(
       { success: true } satisfies ApiResponse,
     );
   } catch (error: unknown) {
-    const message =
-      error instanceof Error ? error.message : "Failed to delete project";
-    return NextResponse.json(
-      { success: false, error: message } satisfies ApiResponse,
-      { status: 500 },
-    );
+    return errorResponse(error, "Failed to delete project");
   }
 }
+
+export const GET = withAccess("demo", handleGET);
+
+export const PATCH = withAccess("admin", handlePATCH);
+
+export const DELETE = withAccess("admin", handleDELETE);

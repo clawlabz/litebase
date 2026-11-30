@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type { ApiResponse } from "@/lib/types";
 import type { EmailTemplate, EmailTemplateType } from "@/lib/email-templates";
+import { useRole } from "@/hooks/use-role";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -55,6 +56,8 @@ const SAMPLE_VARIABLES: Record<string, string> = {
 
 export default function EmailTemplatesPage() {
   const { id: projectId } = useParams<{ id: string }>();
+  const role = useRole();
+  const isViewer = role === "viewer";
 
   const [templates, setTemplates] = useState<Record<EmailTemplateType, EmailTemplate> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -292,28 +295,32 @@ export default function EmailTemplatesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setResetDialogOpen(true)}
-            className="gap-1.5"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset to Default
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setSendDialogOpen(true)}
-            className="gap-1.5"
-          >
-            <Send className="h-3.5 w-3.5" />
-            Send Test
-          </Button>
+          {!isViewer && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setResetDialogOpen(true)}
+              className="gap-1.5"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset to Default
+            </Button>
+          )}
+          {!isViewer && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSendDialogOpen(true)}
+              className="gap-1.5"
+            >
+              <Send className="h-3.5 w-3.5" />
+              Send Test
+            </Button>
+          )}
           <Button
             size="sm"
             onClick={handleSave}
-            disabled={saving || !hasUnsavedChanges}
+            disabled={saving || !hasUnsavedChanges || isViewer}
             className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
           >
             {saving ? (
@@ -358,6 +365,8 @@ export default function EmailTemplatesPage() {
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="Email subject line"
+              readOnly={isViewer}
+              className={isViewer ? "opacity-60 cursor-not-allowed" : ""}
             />
           </div>
 
@@ -411,6 +420,7 @@ export default function EmailTemplatesPage() {
                 padding: { top: 8, bottom: 8 },
                 automaticLayout: true,
                 tabSize: 2,
+                readOnly: isViewer,
               }}
             />
           </div>

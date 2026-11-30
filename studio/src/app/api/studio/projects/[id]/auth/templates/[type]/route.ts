@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
-import { query, queryOne } from "@/lib/db";
+import { withAccess } from "@/lib/access";
+import { errorResponse } from "@/lib/projects";
+import { setTemplate } from "@/lib/template-store";
 import {
   EMAIL_TEMPLATE_TYPES,
   type EmailTemplate,
@@ -15,12 +14,10 @@ import type { ApiResponse } from "@/lib/types";
 // Upsert a custom email template
 // ---------------------------------------------------------------------------
 
-export async function PATCH(
+async function handlePATCH(
   request: Request,
   { params }: { params: Promise<{ id: string; type: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "PATCH")) return viewerBlockedResponse();
   try {
     const { id, type } = await params;
 
@@ -40,45 +37,29 @@ export async function PATCH(
       html?: string;
     };
 
-    if (!body.subject || !body.html) {
+    const { subject, html } = body;
+    if (
+      typeof subject !== "string" || typeof html !== "string" ||
+      !subject || !html || /[\r\n\0]/.test(subject)
+    ) {
       return NextResponse.json(
         {
           success: false,
-          error: "Both subject and html are required",
+          error: "Both html and a one-line subject are required",
         } satisfies ApiResponse,
         { status: 400 },
       );
     }
 
-    // Upsert
-    const result = await queryOne<{
-      template_type: string;
-      subject: string;
-      html: string;
-    }>(
-      `INSERT INTO email_templates (project_id, template_type, subject, html)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (project_id, template_type)
-       DO UPDATE SET subject = EXCLUDED.subject, html = EXCLUDED.html, updated_at = now()
-       RETURNING template_type, subject, html`,
-      [id, type, body.subject, body.html],
-    );
-
-    const template: EmailTemplate = {
-      type: type as EmailTemplateType,
-      subject: result?.subject ?? body.subject,
-      html: result?.html ?? body.html,
-    };
+    const template: EmailTemplate = { type: type as EmailTemplateType, subject, html };
+    await setTemplate(id, template.type, { subject, html });
 
     return NextResponse.json(
       { success: true, data: template } satisfies ApiResponse<EmailTemplate>,
     );
   } catch (error: unknown) {
-    const message =
-      error instanceof Error ? error.message : "Failed to save template";
-    return NextResponse.json(
-      { success: false, error: message } satisfies ApiResponse,
-      { status: 500 },
-    );
+    return errorResponse(error, "Failed to save template");
   }
 }
+
+export const PATCH = withAccess("admin", handlePATCH);

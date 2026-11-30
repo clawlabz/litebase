@@ -201,7 +201,9 @@ const { data, error } = await supabase
         </CardHeader>
         <CardContent className="space-y-4">
           <CopyField label="Direct Connection" value={info.direct_url} />
-          <CopyField label="Pooled Connection (PgBouncer)" value={info.pooled_url} />
+          {info.pooled_url ? (
+            <CopyField label="Pooled Connection (PgBouncer)" value={info.pooled_url} />
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <CopyField label="API URL (PostgREST)" value={info.api_url} />
             <CopyField label="Auth URL (GoTrue)" value={info.auth_url} />

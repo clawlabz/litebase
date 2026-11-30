@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
+import { withAccess } from "@/lib/access";
 import nodemailer from "nodemailer";
-import { cookies } from "next/headers";
-import { getSessionRole } from "@/lib/session";
-import { isViewerBlocked, viewerBlockedResponse } from "@/lib/demo";
 import { queryOne } from "@/lib/db";
 import type { ApiResponse } from "@/lib/types";
 
@@ -10,12 +8,10 @@ import type { ApiResponse } from "@/lib/types";
 // POST /api/studio/projects/[id]/auth/test-smtp
 // ---------------------------------------------------------------------------
 
-export async function POST(
+async function handlePOST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const role = getSessionRole(await cookies());
-  if (isViewerBlocked(role, "POST")) return viewerBlockedResponse();
   try {
     const { id } = await params;
     const body = (await request.json()) as { to?: string };
@@ -95,3 +91,5 @@ export async function POST(
     );
   }
 }
+
+export const POST = withAccess("admin", handlePOST);
