@@ -23,7 +23,7 @@ S
 remove() {
   local names
   names=$(docker ps -aq --filter name='^/lbreal-' --filter name='^/litebase-[a-z]+-lbreal-')
-  [ -z "$names" ] || xargs docker rm -f <<<"$names" >/dev/null
+  [ -z "$names" ] || xargs docker rm -fv <<<"$names" >/dev/null
   names=$(docker volume ls -q | grep -E '^(lbreal-|litebase-storage-lbreal-)' || true)
   [ -z "$names" ] || xargs docker volume rm <<<"$names" >/dev/null
   names=$(docker network ls --format '{{.Name}}' | grep -E '^(lbreal(-|$)|litebase-admin-lbreal-)' || true)
@@ -77,7 +77,7 @@ bash "$COMPOSE" --progress quiet up -d
 
 # Stands in for the server's own system: the backup scripts run on the host.
 docker run -d --name lbreal-host --network host -v /var/run/docker.sock:/var/run/docker.sock docker:29-cli sleep 1d >/dev/null
-docker exec -e http_proxy="${BUILD_PROXY:-}" -e https_proxy="${BUILD_PROXY:-}" lbreal-host apk add -q bash age coreutils util-linux tar findutils diffutils grep sed gawk
+docker exec -e http_proxy="${BUILD_PROXY:-}" -e https_proxy="${BUILD_PROXY:-}" lbreal-host apk add -q bash age coreutils util-linux tar findutils diffutils grep sed gawk openssh
 docker cp -q ../scripts/offsite lbreal-host:/offsite
 docker cp -q tests/real/backups.sh lbreal-host:/backups.sh
 

@@ -100,6 +100,23 @@ check "once fixed, everything is sent to the new place" "0 1" "$(send) $(find /m
 check "and one message says so" 2 "$(grep -c 'work again' /alerts)"
 check "that copy restores by itself" 0 "$(restore /missing lbreal-shop)"
 
+# Over SSH, with a key that can only add backups. ssh:// takes a port as well.
+ssh-keygen -qt ed25519 -N '' -f /sender && ssh-keygen -qt ed25519 -N '' -f /hostkey
+mkdir -p /remote /root/.ssh
+echo "restrict,command=\"/offsite/receive.sh /remote\" $(cat /sender.pub)" >/root/.ssh/authorized_keys
+chmod 700 /root /root/.ssh && chmod 600 /root/.ssh/authorized_keys
+passwd -u root >/dev/null 2>&1 || sed -i 's/^root:[^:]*:/root:*:/' /etc/shadow
+"$(command -v sshd)" -p 22022 -h /hostkey -o ListenAddress=127.0.0.1 -o StrictModes=no
+echo "[127.0.0.1]:22022 $(cut -d' ' -f1,2 /hostkey.pub)" >/known
+settings /store
+{ echo 'DESTINATION=ssh:ssh://root@127.0.0.1:22022'; echo 'SSH_KEY=/sender'; echo 'SSH_KNOWN_HOSTS=/known'; } >>/conf
+check "backups go over SSH" 0 "$(send)"
+check "and restore" 0 "$(restore /remote lbreal-shop)"
+remote() { ssh -i /sender -o BatchMode=yes -o UserKnownHostsFile=/known ssh://root@127.0.0.1:22022 "$@" </dev/null 2>&1; }
+check "the sending key cannot read or delete them" "refused refused" "$(remote "cat /remote/*") $(remote "rm -rf /remote")"
+echo "[127.0.0.1]:22022 $(cut -d' ' -f1,2 /sender.pub)" >/known
+check "nothing is sent to a server with another identity" 1 "$(send)"
+
 docker exec lbreal-pg psql -XAtq -U litebase -d litebase_meta -c "UPDATE litebase.projects SET updated_at = now() WHERE name = 'lbreal-shop'" >/dev/null
 ONLY_TEST=$(docker exec lbreal-pg psql -XAtq -U litebase -d litebase_meta -c "BEGIN; SET LOCAL session_replication_role = replica; UPDATE litebase.projects SET db_system_id = '1' WHERE name = 'lbreal-shop' RETURNING 1; COMMIT" | head -1)
 before=$(count '*.lbreal-shop.manifest.age')
