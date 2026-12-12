@@ -121,6 +121,15 @@ check("a person writes their own row", !(await annClient.from("notes").insert({ 
 check("and reads it", (await annClient.from("notes").select()).data?.length === 1);
 check("another person does not see it", (await bobClient.from("notes").select()).data?.length === 0);
 
+section("Logs");
+const noLogs = await api("GET", `/${A.id}/logs`);
+const noStats = await api("GET", `/${A.id}/logs/stats`);
+check("the Logs page of a new project loads", noLogs.data?.totalCount === 0 && noStats.data?.total === 0, [noLogs, noStats]);
+const logged = await api("POST", `/${A.id}/logs`, { level: "error", category: "system", message: "real check", metadata: { a: 1 } });
+const entry = await until("the saved log entry", async () => (await api("GET", `/${A.id}/logs?level=error&search=real`)).data.logs[0], 10).catch(() => null);
+check("a saved entry is shown and counted", logged.success && entry?.metadata.a === 1 && (await api("GET", `/${A.id}/logs/stats`)).data?.recentErrors === 1, [logged, entry]);
+check("another project does not show it", (await api("GET", `/${B.id}/logs`)).data?.totalCount === 0);
+
 section("Files");
 for (const [name, isPublic] of [["private", false], ["public", true]]) {
   const made = await admin.storage.createBucket(name, { public: isPublic });

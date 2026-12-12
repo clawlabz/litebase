@@ -8,6 +8,7 @@
 
    ```bash
    psql -v ON_ERROR_STOP=1 -d litebase_meta -f scripts/migrations/002_services_and_adoption.sql
+   psql -v ON_ERROR_STOP=1 -d litebase_meta -f scripts/migrations/003_logs.sql
    ```
 
 3. Replace Studio.

@@ -134,6 +134,13 @@ Upgrading from a version without per-project database accounts? Follow
 Upgrading from a version without file storage and gateways? Run the migration in
 [SERVICES-AND-ADOPTION.md](SERVICES-AND-ADOPTION.md) before starting the new Studio.
 
+Upgrading from a version whose Logs page stays empty? `litebase.logs` was missing.
+This creates it, and can be repeated safely:
+
+```bash
+psql -v ON_ERROR_STOP=1 -d litebase_meta -f scripts/migrations/003_logs.sql
+```
+
 ```bash
 cd litebase
 git pull

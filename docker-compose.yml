@@ -14,6 +14,7 @@ services:
       - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
       - ./scripts/migrations/001_project_isolation.sql:/docker-entrypoint-initdb.d/02-project-isolation.sql:ro
       - ./scripts/migrations/002_services_and_adoption.sql:/docker-entrypoint-initdb.d/03-services-and-adoption.sql:ro
+      - ./scripts/migrations/003_logs.sql:/docker-entrypoint-initdb.d/04-logs.sql:ro
       # Must run last: closes the metadata database to project accounts.
       - ./scripts/close-meta.sql:/docker-entrypoint-initdb.d/99-close-meta.sql:ro
     healthcheck:

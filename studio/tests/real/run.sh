@@ -58,6 +58,8 @@ docker run -d --name "$1" --network lbreal --group-add "$STUDIO_GROUP" -v /var/r
 S
 apply() { for file in "$@"; do docker exec -i lbreal-pg psql -XAtq -v ON_ERROR_STOP=1 -U litebase -d litebase_meta <"../scripts/$file" 2>&1 | { grep -v "^NOTICE" || true; }; done; }
 apply init-db.sql migrations/001_project_isolation.sql close-meta.sql
+# Older installations had no logs table, so the migration has to create it.
+docker exec lbreal-pg psql -XAtq -v ON_ERROR_STOP=1 -U litebase -d litebase_meta -c 'DROP TABLE litebase.logs; DROP FUNCTION litebase.cleanup_logs'
 if [ -n "$OLD_STUDIO" ]; then
   # A project made before the upgrade, to check that it still works after it.
   bash "${TMPDIR:-/tmp}/lbreal-studio.sh" lbreal-old "$OLD_STUDIO" 23001
@@ -67,7 +69,8 @@ if [ -n "$OLD_STUDIO" ]; then
   docker rm -f lbreal-old >/dev/null
 fi
 # Twice: applying a migration again must be harmless.
-apply migrations/002_services_and_adoption.sql migrations/002_services_and_adoption.sql close-meta.sql
+apply migrations/002_services_and_adoption.sql migrations/002_services_and_adoption.sql
+apply migrations/003_logs.sql migrations/003_logs.sql close-meta.sql
 bash "${TMPDIR:-/tmp}/lbreal-studio.sh" lbreal-studio "$STUDIO_IMAGE" 23000
 export START_STUDIO="${TMPDIR:-/tmp}/lbreal-studio.sh"
 
