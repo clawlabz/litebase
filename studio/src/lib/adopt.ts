@@ -247,11 +247,14 @@ export async function adoptProject(input: AdoptProjectRequest): Promise<Adoption
 /** Forgets an adopted project. Its containers, data and keys stay as they are. */
 export async function releaseProject(project: Project): Promise<void> {
   if (project.management !== "adopted") throw new ProjectError("This project was not adopted", 409);
+  // First, so that a failure here keeps the record and this can simply run again.
+  await closeAdminNetwork(project);
   await withTransaction(async (client) => {
     // Turns off the database's protection for this one row and transaction.
     await client.query("SELECT set_config('litebase.release_project', $1, true)", [project.id]);
     await client.query("DELETE FROM projects WHERE id = $1", [project.id]);
   });
+  // Another request may have opened it again in between.
   await closeAdminNetwork(project);
 }
 

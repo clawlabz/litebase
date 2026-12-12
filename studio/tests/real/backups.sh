@@ -57,6 +57,7 @@ echo hello | age -r "$(age-keygen -y /key)" -o /piece
 sum=$(sha256sum /piece | cut -d' ' -f1)
 now=$(date -u +%Y%m%dT%H%M%SZ)
 check "the receiver takes a valid file" 0 "$(put "put $now.x.config.tar.age $sum")"
+check "unless the disk is nearly full" 1 "$(MIN_FREE_GB=9999999 put "put $now.z.config.tar.age $sum")"
 check "but never replaces one" 1 "$(put "put $now.x.config.tar.age $sum")"
 check "or takes an incomplete one" 1 "$(put "put $now.y.config.tar.age ${sum//[0-9]/0}")"
 check "or one with a false time" 1 "$(put "put 20200101T000000Z.y.config.tar.age $sum")"

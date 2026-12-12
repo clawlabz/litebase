@@ -10,6 +10,7 @@
 # reports projects without a recent complete backup, and fails if there are any.
 # Run that from a timer here, because a broken sender cannot report itself.
 #
+# Refuses new files when less than MIN_FREE_GB (2) are free.
 # Keeps every backup for KEEP_ALL_DAYS (3), then one a day until KEEP_DAYS (30).
 # Archives of files and configuration stay as long as a kept backup needs them.
 set -euo pipefail
@@ -47,6 +48,9 @@ away=$(($(date +%s) - sent))
 [[ ${away#-} -lt 14400 ]] || { echo "bad time" >&2; exit 1; }
 [[ ! -e "$name" ]] || { echo "$name already exists" >&2; exit 1; }
 
+# A stolen key must not fill the disk of a server that does other work too.
+free=$(df -Pk . | awk 'NR == 2 {print int($4 / 1048576)}')
+[[ "$free" -ge "${MIN_FREE_GB:-2}" ]] || { echo "less than ${MIN_FREE_GB:-2} GB free" >&2; exit 1; }
 part=$(mktemp ".part.XXXXXX")
 trap 'rm -f -- "$part"' EXIT
 head -c "${MAX_BYTES:-21474836480}" >"$part"
