@@ -30,7 +30,9 @@ restrict,command="/opt/litebase-backup/receive.sh /srv/litebase-backups" ssh-ed2
 ```
 
 That key can only add new, encrypted files. Someone who breaks into the sending
-server cannot read, replace or delete any backup. New files are
+server cannot read, replace or delete a backup. They can still send a false one, dated
+up to 4 hours back. It can become the one that is kept for that day, so after a break-in
+copy the backups elsewhere within 3 days. New files are
 refused when less than 2 GB are free (`MIN_FREE_GB`), so a stolen key can stop new
 backups but not fill the disk.
 
