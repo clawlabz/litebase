@@ -71,7 +71,7 @@ for file in "$backup"/*.dump.age; do
 done
 
 missing=$("${psql[@]}" -d "$meta" -c "SELECT string_agg(p.database_name, ', ') FROM litebase.projects p
-  WHERE p.status IN('active','paused') AND NOT EXISTS(SELECT 1 FROM pg_database d WHERE d.datname=p.database_name)")
+  WHERE COALESCE(to_jsonb(p)->>'management','litebase')='litebase' AND p.status IN('active','paused') AND NOT EXISTS(SELECT 1 FROM pg_database d WHERE d.datname=p.database_name)")
 [[ -z "$missing" ]] || { echo "Missing from the backup: $missing" >&2; exit 1; }
 
 echo "Restore test passed: $count databases. The temporary server will now be removed."

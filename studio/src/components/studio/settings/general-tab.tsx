@@ -22,7 +22,8 @@ import {
   DialogTrigger,
   DialogClose,
 } from "@/components/ui/dialog";
-import { Loader2, Trash2, Wifi, WifiOff } from "lucide-react";
+import { ServicesCard } from "@/components/studio/settings/services-card";
+import { Loader2, Trash2, Unlink, Wifi, WifiOff } from "lucide-react";
 import type { ProjectWithStats, ApiResponse } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -75,21 +76,36 @@ export function GeneralTab({ project, onRefetch }: GeneralTabProps) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // LiteBase only keeps a record of an adopted project, so only that can go.
+  const adopted = project.management === "adopted";
+  const action = adopted
+    ? {
+        label: "Stop managing",
+        title: "Stop managing this project",
+        text: "LiteBase forgets this project and stops backing it up. The project itself keeps running, with all its data and keys.",
+        path: `/api/studio/projects/${project.id}/adoption`,
+      }
+    : {
+        label: "Delete Project",
+        title: "Delete this project",
+        text: "This permanently deletes the project, its database, its files and its services. It cannot be undone.",
+        path: `/api/studio/projects/${project.id}`,
+      };
 
   const handleDelete = async () => {
     setDeleting(true);
+    setDeleteError(null);
     try {
-      const res = await fetch(`/api/studio/projects/${project.id}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(action.path, { method: "DELETE" });
       const json = (await res.json()) as ApiResponse;
-      if (json.success) {
-        router.push("/");
-      }
+      if (!json.success) throw new Error(json.error ?? "The request failed");
+      router.push("/");
+    } catch (error: unknown) {
+      setDeleteError(error instanceof Error ? error.message : "Network error");
     } finally {
       setDeleting(false);
-      setDeleteOpen(false);
-      setDeleteConfirmation("");
     }
   };
 
@@ -125,7 +141,7 @@ export function GeneralTab({ project, onRefetch }: GeneralTabProps) {
             </div>
             <div className="space-y-1">
               <p className="text-xs font-medium text-muted-foreground">
-                Created At
+                {adopted ? "Adopted At" : "Created At"}
               </p>
               <p className="text-sm">
                 {new Date(project.created_at).toLocaleDateString("en-US", {
@@ -152,44 +168,53 @@ export function GeneralTab({ project, onRefetch }: GeneralTabProps) {
         <CardContent className="space-y-0 divide-y divide-border/50">
           {serviceStatusBadge("GoTrue (Authentication)", project.gotrue_status)}
           {serviceStatusBadge("PostgREST (API)", project.postgrest_status)}
+          {project.storage_status && serviceStatusBadge("Storage (Files)", project.storage_status)}
+          {project.gateway_status && serviceStatusBadge("Gateway (Public address)", project.gateway_status)}
         </CardContent>
       </Card>
+
+      {adopted ? (
+        <Card className="border-border/50">
+          <CardHeader>
+            <CardTitle className="text-base">Adopted project</CardTitle>
+            <CardDescription>
+              Its containers were created outside LiteBase and are still managed there. LiteBase shows
+              and backs up its data, but cannot pause, delete or reconfigure it.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      ) : (
+        <ServicesCard project={project} onChanged={onRefetch} />
+      )}
 
       {/* Danger Zone */}
       <Card className="border-destructive/30">
         <CardHeader>
           <CardTitle className="text-base text-destructive">
-            Danger Zone
+            {adopted ? "Stop managing" : "Danger Zone"}
           </CardTitle>
-          <CardDescription>
-            Irreversible actions that affect this project
-          </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex items-center justify-between rounded-lg border border-destructive/20 p-4">
+          <div className="flex items-center justify-between gap-4 rounded-lg border border-destructive/20 p-4">
             <div>
-              <p className="text-sm font-medium">Delete this project</p>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Permanently remove this project, its database, and all
-                associated containers.
-              </p>
+              <p className="text-sm font-medium">{action.title}</p>
+              <p className="text-xs text-muted-foreground mt-0.5">{action.text}</p>
             </div>
             <Dialog open={deleteOpen} onOpenChange={(open) => {
               setDeleteOpen(open);
-              if (!open) setDeleteConfirmation("");
+              if (!open) {
+                setDeleteConfirmation("");
+                setDeleteError(null);
+              }
             }}>
               <DialogTrigger render={<Button variant="destructive" size="sm" />}>
-                <Trash2 className="mr-1 h-3.5 w-3.5" />
-                Delete Project
+                {adopted ? <Unlink className="mr-1 h-3.5 w-3.5" /> : <Trash2 className="mr-1 h-3.5 w-3.5" />}
+                {action.label}
               </DialogTrigger>
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>Delete Project</DialogTitle>
-                  <DialogDescription>
-                    This action cannot be undone. This will permanently delete
-                    the project <strong>{project.name}</strong>, its database,
-                    and all associated containers.
-                  </DialogDescription>
+                  <DialogTitle>{action.title}</DialogTitle>
+                  <DialogDescription>{action.text}</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-2">
                   <p className="text-sm">
@@ -204,6 +229,7 @@ export function GeneralTab({ project, onRefetch }: GeneralTabProps) {
                     placeholder={project.name}
                     className="font-mono"
                   />
+                  {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
                 </div>
                 <DialogFooter>
                   <DialogClose render={<Button variant="outline" />}>
@@ -217,10 +243,10 @@ export function GeneralTab({ project, onRefetch }: GeneralTabProps) {
                     {deleting ? (
                       <>
                         <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                        Deleting...
+                        Working...
                       </>
                     ) : (
-                      "I understand, delete this project"
+                      action.label
                     )}
                   </Button>
                 </DialogFooter>

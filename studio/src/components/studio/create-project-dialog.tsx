@@ -43,6 +43,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
   const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
   const [gotrueUrl, setGotrueUrl] = useState("");
   const [postgrestUrl, setPostgrestUrl] = useState("");
+  const [publicUrl, setPublicUrl] = useState("");
+  const [storage, setStorage] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdProject, setCreatedProject] = useState<CreatedProject | null>(null);
@@ -54,6 +56,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
     setNameManuallyEdited(false);
     setGotrueUrl("");
     setPostgrestUrl("");
+    setPublicUrl("");
+    setStorage(false);
     setCreating(false);
     setError(null);
     setCreatedProject(null);
@@ -83,6 +87,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
         body: JSON.stringify({
           name,
           displayName,
+          ...(storage && { storage }),
+          ...(publicUrl.trim() && { publicUrl: publicUrl.trim() }),
           ...(gotrueUrl.trim() && { gotrueUrl: gotrueUrl.trim() }),
           ...(postgrestUrl.trim() && { postgrestUrl: postgrestUrl.trim() }),
         }),
@@ -178,6 +184,27 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                 </p>
               </div>
 
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={storage} onChange={(e) => setStorage(e.target.checked)} />
+                File storage
+              </label>
+
+              <div className="space-y-1.5">
+                <label htmlFor="publicUrl" className="text-sm font-medium text-foreground">
+                  Public address <span className="font-normal text-muted-foreground">(optional)</span>
+                </label>
+                <Input
+                  id="publicUrl"
+                  placeholder="https://db.example.com"
+                  value={publicUrl}
+                  onChange={(e) => setPublicUrl((e.target as HTMLInputElement).value)}
+                  className="font-mono text-xs"
+                />
+                <p className="text-xs text-muted-foreground">
+                  One address for sign-in, data and files. Replaces the two separate addresses below.
+                </p>
+              </div>
+
               <div className="space-y-3 rounded-md border border-border/50 bg-muted/30 p-3">
                 <p className="text-xs font-medium text-muted-foreground">
                   Service URLs{" "}
@@ -252,6 +279,14 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
             </DialogHeader>
 
             <div className="space-y-3 py-2">
+              {createdProject.gateway_port && (
+                <ConnectionField
+                  label="Supabase URL"
+                  value={createdProject.public_url ?? `http://localhost:${createdProject.gateway_port}`}
+                  copied={copiedField === "supabase_url"}
+                  onCopy={(v) => handleCopy("supabase_url", v)}
+                />
+              )}
               <ConnectionField
                 label="API URL"
                 value={createdProject.postgrest_url ?? `http://localhost:${createdProject.postgrest_port}`}

@@ -41,10 +41,13 @@ bootstrap=$("${psql[@]}" -d "$meta" -c "SELECT rolname FROM pg_roles WHERE oid=1
 
 "${bin}pg_dumpall" --globals-only | age -r "$AGE_RECIPIENT" -o "$partial/globals.sql.age"
 
+# Adopted projects have their own servers: scripts/offsite/send.sh saves those.
+# to_jsonb, because a database that is not upgraded yet has no such column.
 # Every project that has a database, whatever its status. A running project
 # whose database is missing is an error, not something to skip.
 list=$("${psql[@]}" -d "$meta" -c "SELECT current_database() UNION SELECT p.database_name FROM litebase.projects p
-  WHERE p.status IN('active','paused') OR EXISTS(SELECT 1 FROM pg_database d WHERE d.datname=p.database_name) ORDER BY 1")
+  WHERE COALESCE(to_jsonb(p)->>'management','litebase')='litebase'
+    AND (p.status IN('active','paused') OR EXISTS(SELECT 1 FROM pg_database d WHERE d.datname=p.database_name)) ORDER BY 1")
 while IFS= read -r db; do
   [[ "$db" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Unsupported database name: $db" >&2; exit 1; }
   # --create records the owner and who may connect.

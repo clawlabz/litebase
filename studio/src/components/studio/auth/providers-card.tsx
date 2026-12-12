@@ -97,6 +97,53 @@ function Provider({ name, settings, save }: {
   );
 }
 
+function SmsHook({ settings, save }: { readonly settings: AuthSettings; readonly save: Save }) {
+  const saved = settings.auth_sms_hook;
+  const [enabled, setEnabled] = useState(saved?.enabled ?? false);
+  const [url, setUrl] = useState(saved?.url ?? "");
+  const [secret, setSecret] = useState("");
+  const state = useSave(save);
+
+  async function submit() {
+    const hook = { enabled, url: url.trim(), ...(secret ? { secret } : {}) };
+    if (await state.run({ auth_sms_hook: hook })) setSecret("");
+  }
+
+  return (
+    <Card className="border-border/50">
+      <CardHeader>
+        <CardTitle className="text-base">Phone sign-in</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          For each code, sign-in sends a signed request to your own service (the Supabase &quot;Send
+          SMS&quot; hook), which sends the text message.
+        </p>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          Allow sign-in with a phone number
+        </label>
+        <Input
+          type="url"
+          aria-label="Text message address"
+          placeholder="https://app.example.com/hooks/send-sms"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+        />
+        <Input
+          type="password"
+          autoComplete="new-password"
+          aria-label="Text message secret"
+          placeholder={saved?.has_secret ? "Leave blank to keep the saved secret" : "v1,whsec_..."}
+          value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+        />
+        <SaveRow state={state} onSave={() => void submit()} />
+      </CardContent>
+    </Card>
+  );
+}
+
 export function ProvidersCard({ settings, save }: {
   readonly settings: AuthSettings;
   readonly save: Save;
@@ -137,6 +184,8 @@ export function ProvidersCard({ settings, save }: {
           <Provider name="apple" settings={settings} save={save} />
         </CardContent>
       </Card>
+
+      <SmsHook settings={settings} save={save} />
     </>
   );
 }

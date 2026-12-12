@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "sonner";
 import { useState, useCallback } from "react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -88,6 +89,8 @@ export function TableDataView({
       const json = (await res.json()) as ApiResponse;
       if (json.success) {
         onTableDropped();
+      } else {
+        toast.error(json.error ?? "The request failed");
       }
     } finally {
       setDropping(false);

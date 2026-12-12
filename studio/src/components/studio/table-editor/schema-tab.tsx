@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "sonner";
 import { useState, useCallback } from "react";
 import {
   Table,
@@ -124,6 +125,8 @@ export function SchemaTab({
       const json = (await res.json()) as ApiResponse;
       if (json.success) {
         onSchemaChanged();
+      } else {
+        toast.error(json.error ?? "The request failed");
       }
     } finally {
       setDropColLoading(false);

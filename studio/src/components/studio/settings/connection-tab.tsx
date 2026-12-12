@@ -19,6 +19,8 @@ import type { ApiResponse } from "@/lib/types";
 // ---------------------------------------------------------------------------
 
 interface ConnectionInfo {
+  /** Empty without a gateway. */
+  readonly public_url: string;
   readonly direct_url: string;
   readonly pooled_url: string;
   readonly api_url: string;
@@ -177,10 +179,10 @@ export function ConnectionTab({ projectId }: ConnectionTabProps) {
     );
   }
 
-  const usageCode = `import { createClient } from '@supabase/supabase-js  // Works with LiteBase'
+  const usageCode = `import { createClient } from '@supabase/supabase-js'
 
 const supabase = createClient(
-  '${info.api_url}',
+  '${info.public_url || info.api_url}',
   '${info.anon_key}'
 )
 
@@ -200,7 +202,14 @@ const { data, error } = await supabase
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <CopyField label="Direct Connection" value={info.direct_url} />
+          {info.public_url && <CopyField label="Supabase URL (sign-in, data and files)" value={info.public_url} />}
+          {info.direct_url ? (
+            <CopyField label="Direct Connection" value={info.direct_url} />
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              This project was adopted. Its database address is where its containers are defined.
+            </p>
+          )}
           {info.pooled_url ? (
             <CopyField label="Pooled Connection (PgBouncer)" value={info.pooled_url} />
           ) : null}

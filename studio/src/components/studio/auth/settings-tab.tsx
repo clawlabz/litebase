@@ -268,7 +268,14 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
   const smtpConfigured = Boolean(settings?.smtp_host);
 
   return (
-    <div className="space-y-6 max-w-2xl">
+    // A disabled fieldset turns off every control inside it.
+    <fieldset disabled={settings?.read_only} className="min-w-0 space-y-6 max-w-2xl">
+      {settings?.read_only && (
+        <p role="note" className="rounded-lg border border-border/50 bg-muted/30 px-4 py-3 text-sm">
+          These are the settings this project runs with. It was adopted, so change them where its
+          containers are defined.
+        </p>
+      )}
       {/* General */}
       <Card className="border-border/50">
         <CardHeader>
@@ -574,6 +581,6 @@ export function SettingsTab({ projectId }: SettingsTabProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </fieldset>
   );
 }

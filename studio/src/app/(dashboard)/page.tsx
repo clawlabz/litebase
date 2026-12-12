@@ -89,7 +89,7 @@ function ProjectCard({ project }: { readonly project: ProjectWithStats }) {
             </div>
           </div>
           <p className="mt-3 text-[10px] text-muted-foreground">
-            Created {created}
+            {project.management === "adopted" ? "Adopted" : "Created"} {created}
           </p>
         </CardContent>
       </Card>

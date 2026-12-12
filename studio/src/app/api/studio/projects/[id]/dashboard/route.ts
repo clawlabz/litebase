@@ -70,7 +70,8 @@ async function pingService(url: string): Promise<ServiceHealth> {
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
     const latency = Date.now() - start;
-    if (res.ok) {
+    // Asking for a key or a login is an answer too.
+    if (res.status < 500) {
       return { status: "online", latency_ms: latency };
     }
     return { status: "offline", latency_ms: latency };

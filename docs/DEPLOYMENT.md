@@ -83,6 +83,11 @@ alone is not enough.
 
 ## Step 4: Automated Backups
 
+With PostgreSQL in Docker, as in `docker-compose.yml`, use the scripts in
+[BACKUPS.md](BACKUPS.md). They send encrypted backups of every project, its files
+and its configuration to another server. The rest of this step is for a PostgreSQL
+server outside Docker.
+
 Backups are encrypted with [age](https://age-encryption.org) and include
 database accounts. Create the key on another machine. Only its public key goes
 on this server. Put the settings in a root-only file, then schedule the script:
@@ -125,6 +130,9 @@ for line in sys.stdin:
 
 Upgrading from a version without per-project database accounts? Follow
 [the upgrade guide](UPGRADE-ISOLATION.md) first. The order matters.
+
+Upgrading from a version without file storage and gateways? Run the migration in
+[SERVICES-AND-ADOPTION.md](SERVICES-AND-ADOPTION.md) before starting the new Studio.
 
 ```bash
 cd litebase

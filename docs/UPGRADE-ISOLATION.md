@@ -171,7 +171,8 @@ same project name in both: container names are shared across the server.
   new project's API at once. Otherwise, and for older projects, run
   `NOTIFY pgrst, 'reload schema';` in that project's database after each change.
 - PgBouncer does not know the new accounts. New projects connect directly.
-- Public HTTPS addresses still have to be set up by hand.
+- Public HTTPS addresses need a Traefik proxy or your own configuration. See
+  [SERVICES-AND-ADOPTION.md](SERVICES-AND-ADOPTION.md).
 
 ## Tests
 

@@ -192,6 +192,20 @@ describe.skipIf(!port)("operations scripts", () => {
     expect(readdirSync(backups).filter((n) => n.startsWith(".partial"))).toEqual([]);
   });
 
+  test("adopted projects, whose databases are on other servers, do not break backups", async () => {
+    await sql(META, readFileSync(path.join(scripts, "migrations/002_services_and_adoption.sql"), "utf8"));
+    await sql(META, `INSERT INTO litebase.projects (name, display_name, database_name, jwt_secret, anon_key, service_role_key,
+        management, db_host, db_admin_user, db_admin_password, db_system_id, db_container_id, gotrue_container_id, postgrest_container_id)
+      VALUES ('elsewhere','Elsewhere','elsewhere','x','x','x','adopted','h','u','p','1','a','b','c')`);
+    // A folder of its own: names only have whole seconds.
+    const dir = path.join(work, "with-adopted");
+    const made = run("backup.sh", [dir], { AGE_RECIPIENT: recipient });
+    expect(made.code, made.out).toBe(0);
+    const restored = run("restore-test.sh", [path.join(dir, readdirSync(dir)[0]!)], { AGE_IDENTITY: identity });
+    expect(restored.code, restored.out).toBe(0);
+    expect(restored.out).toContain("Restore test passed: 2 databases");
+  });
+
   test("only old complete backups are removed", () => {
     for (const name of ["20200101T000000Z", "20200102T000000Z"]) {
       mkdirSync(path.join(backups, name));

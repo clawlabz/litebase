@@ -35,6 +35,8 @@ Open **http://localhost:3000** and login with your `STUDIO_PASSWORD`.
 | PostgreSQL 17 | Database | `postgres:17-alpine` |
 | GoTrue | Auth (email, OAuth, MFA) | `supabase/gotrue` |
 | PostgREST | Auto-generated REST API | `postgrest/postgrest` |
+| Storage (optional) | Files, with access rules in the database | `supabase/storage-api` |
+| Gateway (optional) | One address per project for `supabase-js` | `nginx` |
 | PgBouncer | Connection pooling | `edoburu/pgbouncer` |
 | LiteBase Studio | Admin dashboard | `litebase/studio` |
 
@@ -43,10 +45,11 @@ Open **http://localhost:3000** and login with your `STUDIO_PASSWORD`.
 ### LiteBase Studio
 
 - **Project Management** — Create and manage multiple isolated projects
+- **Adoption** — Show, query and back up a project that already runs, without changing it
 - **Table Editor** — Spreadsheet-like data browsing with inline editing, type-aware cell rendering
 - **SQL Editor** — Monaco-powered editor with auto-complete, query history, saved queries
 - **Auth Management** — User list, create/ban/delete users, email confirmation status
-- **Auth Settings** — SMTP configuration, redirect URLs, signup toggles, JWT settings
+- **Auth Settings** — Google, Apple and phone sign-in, SMTP configuration, redirect URLs, signup toggles, JWT settings
 - **Email Templates** — Visual HTML editor with live preview for verification/recovery emails
 - **API Documentation** — Auto-generated REST docs with curl/JavaScript/Python examples
 - **Database Settings** — Connection strings, table stats, extension management
@@ -54,19 +57,21 @@ Open **http://localhost:3000** and login with your `STUDIO_PASSWORD`.
 
 ### Supabase SDK Compatible
 
-Use the standard Supabase client SDK with zero code changes:
+Give a project a gateway, then use the standard Supabase client SDK:
 
 ```javascript
 import { createClient } from '@supabase/supabase-js'
 
 const supabase = createClient(
-  'http://localhost:3000',  // Your LiteBase URL
+  'https://db.example.com', // The project's address, under Settings > Connection
   'your-anon-key'           // From Studio dashboard
 )
 
 // Works exactly like Supabase
 const { data } = await supabase.from('todos').select('*')
 ```
+
+Sign-in, data and files work. Realtime, edge functions and image resizing are not included.
 
 ### Multi-Project
 
@@ -75,6 +80,7 @@ Each project gets its own:
   Projects created before this release still use a shared account; see [the upgrade guide](docs/UPGRADE-ISOLATION.md)
 - GoTrue auth instance (independent users)
 - PostgREST API instance
+- Optional file storage, and a public HTTPS address
 - JWT keys (anon + service_role)
 - SMTP and email template config
 
@@ -138,6 +144,9 @@ pnpm dev    # http://localhost:3000
 ## Production Deployment
 
 See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for production setup with SSL, backups, and monitoring.
+
+- [Files, public addresses, text messages and adopting projects](docs/SERVICES-AND-ADOPTION.md)
+- [Encrypted off-server backups](docs/BACKUPS.md)
 
 ## Migrating from Supabase
 
