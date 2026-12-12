@@ -58,7 +58,9 @@ decrypt "$stamp.$set.globals.sql.age" | grep -vxF -e "CREATE ROLE $admin;" -e "C
 echo "Accounts are restored."
 bad=0
 for db in $(value database); do
-  decrypt "$stamp.$set.db-$db.dump.age" | docker exec -i "$container" sh -c 'pg_restore --exit-on-error --create -U "$1" -d postgres && cat >/dev/null' _ "$admin"
+  # Every new server has an empty database with this name. It is in the way.
+  [[ "$db" != postgres ]] || "${psql[@]}" -d template1 -c 'DROP DATABASE postgres' >/dev/null
+  decrypt "$stamp.$set.db-$db.dump.age" | docker exec -i "$container" sh -c 'pg_restore --exit-on-error --create -U "$1" -d template1 && cat >/dev/null' _ "$admin"
   sed -n "s/^is $db //p" "$work/manifest" >"$work/want"
   "${psql[@]}" -d "$db" <"$here/fingerprint.sql" >"$work/got"
   if [[ -s "$work/want" ]] && cmp -s "$work/want" "$work/got"; then
@@ -66,6 +68,15 @@ for db in $(value database); do
   else
     echo "  $db: DIFFERENT" >&2
     diff "$work/want" "$work/got" | head -20 >&2 || true
+    bad=1
+  fi
+  # A list of files without the files is not a backup of them.
+  [[ -n "$("${psql[@]}" -d "$db" -c "SELECT to_regclass('storage.objects')")" ]] || continue
+  listed=$("${psql[@]}" -d "$db" -c 'SELECT count(*) FROM storage.objects')
+  project=$set
+  [[ "$set" != LITEBASE ]] || project=$("${psql[@]}" -d "$(value database | sed -n 1p)" -v db="$db" <<<"SELECT name FROM litebase.projects WHERE database_name = :'db' AND management = 'litebase'")
+  if [[ "$listed" != 0 ]] && ! grep -qF -e ".files-$project.tar.age " -e "note $project keeps its files outside" "$work/manifest"; then
+    echo "  $db: lists $listed files, but they are not in this backup" >&2
     bad=1
   fi
 done

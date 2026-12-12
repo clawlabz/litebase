@@ -30,19 +30,24 @@ flock -n 9 || { echo "Another backup is still running."; exit 0; }
 work=$(mktemp -d "$STATE_DIR/work.XXXXXX")
 trap 'case "$work" in */work.??????) rm -rf -- "$work" ;; esac' EXIT
 
+receiver() { # command
+  case "$DESTINATION" in
+    dir:*) SSH_ORIGINAL_COMMAND="$1" "$here/receive.sh" "${DESTINATION#dir:}" ;;
+    ssh:*) ssh ${SSH_KEY:+-i "$SSH_KEY"} ${SSH_KNOWN_HOSTS:+-o UserKnownHostsFile="$SSH_KNOWN_HOSTS"} -o BatchMode=yes \
+      -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=20 "${DESTINATION#ssh:}" "$1" ;;
+    *) echo "DESTINATION must start with ssh: or dir:" >&2; return 1 ;;
+  esac
+}
 # One uploaded file. The answer must be the checksum of what arrived.
 upload() { # name
   local want got
   want=$(sha256sum "$work/piece" | cut -d' ' -f1)
-  case "$DESTINATION" in
-    dir:*) got=$(SSH_ORIGINAL_COMMAND="put $1 $want" "$here/receive.sh" "${DESTINATION#dir:}" <"$work/piece") ;;
-    ssh:*) got=$(ssh ${SSH_KEY:+-i "$SSH_KEY"} ${SSH_KNOWN_HOSTS:+-o UserKnownHostsFile="$SSH_KNOWN_HOSTS"} -o BatchMode=yes \
-      -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=20 "${DESTINATION#ssh:}" "put $1 $want" <"$work/piece") ;;
-    *) echo "DESTINATION must start with ssh: or dir:" >&2; return 1 ;;
-  esac || return 1
+  got=$(receiver "put $1 $want" <"$work/piece") || return 1
   [[ "$got" == "$want" ]] || { echo "$1 arrived damaged" >&2; return 1; }
   echo "piece $1 $want" >>"$work/manifest"
 }
+# An older archive can only be used again while the other server still has it.
+kept() { [[ -n "$1" && "$(receiver "have $1" </dev/null 2>/dev/null)" == yes ]]; }
 # Encrypts standard input. Nothing is ever written to disk unencrypted except
 # the manifest, which has no data in it.
 piece() { age -r "$AGE_RECIPIENT" -o "$work/piece" && upload "$1"; }
@@ -90,7 +95,7 @@ files() { # set project container
   now=$(date +%s)
   local old_sum='' old_time=0 old_piece='' old_hash=''
   [[ ! -f "$state" ]] || read -r old_sum old_time old_piece old_hash <"$state"
-  if [[ -n "$old_piece" && ( "$sum" == "$old_sum" || $((now - old_time)) -lt $((FILES_EVERY_HOURS * 3600 - 600)) ) ]]; then
+  if [[ -n "$old_piece" && ( "$sum" == "$old_sum" || $((now - old_time)) -lt $((FILES_EVERY_HOURS * 3600 - 600)) ) ]] && kept "$old_piece"; then
     echo "piece $old_piece $old_hash" >>"$work/manifest"
   else
     "${run[@]}" tar "$image" -cf - -C "$path" . | piece "$stamp.$set.files-$project.tar.age" || return 1
@@ -105,7 +110,7 @@ configuration() { # set
   read -ra paths <<<"${CONFIG_PATHS[$set]}"
   sum=$(tar --sort=name --mtime=@0 -cPf - "${paths[@]}" | sha256sum | cut -d' ' -f1) || return 1
   [[ ! -f "$state" ]] || read -r old_sum old_piece old_hash <"$state"
-  if [[ "$sum" == "$old_sum" ]]; then
+  if [[ "$sum" == "$old_sum" ]] && kept "$old_piece"; then
     echo "piece $old_piece $old_hash" >>"$work/manifest"
   else
     tar -cPf - "${paths[@]}" | piece "$stamp.$set.config.tar.age" || return 1
@@ -143,14 +148,18 @@ alert() {
 }
 
 failed=0
-attempt() { # set container user system-id <contents
+seen=' '
+wanted() { # set
+  seen+="$1 "
+  [[ ( -z "$ONLY" || " $ONLY " == *" $1 "* ) && " $SKIP " != *" $1 "* ]]
+}
+attempt() { # what command...
   local set=$1 count=0 state="$STATE_DIR/$1.failures"
-  [[ -z "$ONLY" || " $ONLY " == *" $set "* ]] || return 0
-  [[ " $SKIP " != *" $set "* ]] || return 0
+  shift
   [[ ! -f "$state" ]] || count=$(<"$state")
   # A subshell, so one project's failure never stops the others.
-  if (backup "$@"); then
-    echo "$set: saved"
+  if ("$@"); then
+    [[ "$1" != backup ]] || echo "$set: saved"
     echo 0 >"$state"
     [[ "$count" -lt 3 ]] || alert "Backups of $set work again."
   else
@@ -170,21 +179,27 @@ meta_user=${meta_user:-postgres}
 meta() { docker exec "$META_CONTAINER" psql -XAtq -v ON_ERROR_STOP=1 -U "$meta_user" -d "${META_DB:-litebase_meta}" -c "$1" </dev/null; }
 
 # LiteBase's own server: its records and every project it created.
-if own=$(meta "SELECT 'database||' || current_database() UNION ALL
+read_projects() {
+  meta "SELECT 'database||' || current_database() UNION ALL
     (SELECT 'database|' || name || '|' || database_name FROM litebase.projects p WHERE management = 'litebase'
       AND (status IN ('active', 'paused') OR EXISTS (SELECT 1 FROM pg_database d WHERE d.datname = p.database_name)) ORDER BY name) UNION ALL
     (SELECT 'storage|' || name || '|' || storage_container_id FROM litebase.projects
-      WHERE management = 'litebase' AND storage_container_id IS NOT NULL AND status IN ('active', 'paused') ORDER BY name)") &&
-  adopted=$(meta "SELECT concat_ws('|', name, db_container_id, db_admin_user, db_system_id, database_name, storage_container_id)
-    FROM litebase.projects WHERE management = 'adopted' ORDER BY name"); then
-  attempt LITEBASE "$META_CONTAINER" "$meta_user" "" <<<"$own"
-  while IFS='|' read -r -u 7 name container user system db storage; do
-    [[ -n "$name" ]] || continue
-    { echo "database|$name|$db"; [[ -z "$storage" ]] || echo "storage|$name|$storage"; } >"$work/contents"
-    attempt "$name" "$container" "$user" "$system" <"$work/contents"
-  done 7<<<"$adopted"
-else
-  # Counts as a failure of LiteBase's own backup, so it raises the same alert.
-  attempt LITEBASE "$META_CONTAINER" "$meta_user" "unknown" </dev/null
-fi
+      WHERE management = 'litebase' AND storage_container_id IS NOT NULL AND status IN ('active', 'paused') ORDER BY name)" >"$work/own" &&
+  meta "SELECT concat_ws('|', name, db_container_id, db_admin_user, db_system_id, database_name, storage_container_id)
+    FROM litebase.projects WHERE management = 'adopted' ORDER BY name" >"$work/adopted"
+}
+unknown() { echo "There is no project named $1. Check ONLY." >&2; return 1; }
+
+# Without the list nothing can be saved, whatever ONLY and SKIP say.
+attempt PROJECT-LIST read_projects
+[[ "$failed" = 0 ]] || exit 1
+if wanted LITEBASE; then attempt LITEBASE backup LITEBASE "$META_CONTAINER" "$meta_user" "" <"$work/own"; fi
+while IFS='|' read -r -u 7 name container user system db storage; do
+  [[ -n "$name" ]] && wanted "$name" || continue
+  { echo "database|$name|$db"; [[ -z "$storage" ]] || echo "storage|$name|$storage"; } >"$work/contents"
+  attempt "$name" backup "$name" "$container" "$user" "$system" <"$work/contents"
+done 7<"$work/adopted"
+for name in $ONLY; do
+  [[ "$seen" == *" $name "* ]] || attempt "$name" unknown "$name"
+done
 exit "$failed"

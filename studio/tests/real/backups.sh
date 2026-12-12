@@ -68,17 +68,29 @@ check "or anything unencrypted" 1 "$(put "put $now.y.config.tar.age $(sha256sum 
 mkdir -p /old
 for hour in $(seq 1 960); do
   at=$(date -u -d "-$hour hours" +%Y%m%dT%H%M%SZ)
-  for part in globals.sql db-app.dump manifest; do : >"/old/$at.app.$part.age"; done
-  [[ $((hour % 24)) != 0 ]] || : >"/old/$at.app.files-app.tar.age"
+  for part in globals.sql db-app.dump manifest; do touch -d "-$hour hours" "/old/$at.app.$part.age"; done
+  [[ $((hour % 24)) != 1 ]] || touch -d "-$hour hours" "/old/$at.app.files-app.tar.age"
   : >"/old/$at.app2.manifest.age"
 done
 echo x | age -r "$(age-keygen -y /key)" -o /piece
+# A stolen key sends false archives, some with an earlier time, to push out the real ones.
+find /old -name '*.files-app.*' -newermt '-29 days' | sort >/real
+for minute in $(seq 1 20); do
+  at=$(date -u -d "-$((minute * 11)) minutes" +%Y%m%dT%H%M%SZ)
+  SSH_ORIGINAL_COMMAND="put $at.app.files-app.tar.age $(sha256sum /piece | cut -d' ' -f1)" /offsite/receive.sh /old </piece >/dev/null
+done
 SSH_ORIGINAL_COMMAND="put $now.app.manifest.age $(sha256sum /piece | cut -d' ' -f1)" /offsite/receive.sh /old </piece >/dev/null
 kept=$(find /old -name '*.app.manifest.age' | wc -l)
 check "old backups thin out to one a day" 1 "$((kept >= 72 + 25 && kept <= 72 + 30))"
 check "whole backups are kept, not parts" "$((kept - 1))" "$(find /old -name '*.app.db-app.dump.age' | wc -l)"
-check "the oldest is at most 30 days old" 0 "$(find /old -name '*.app.*' -printf '%f\n' | awk -v t="$(date -u -d '-30 days -1 minute' +%Y%m%dT%H%M%SZ)" '$0 < t' | wc -l)"
-check "file archives have their own limit" 7 "$(find /old -name '*.files-app.*' | wc -l)"
+check "the oldest is at most 30 days old" 0 "$(find /old -name '*.app.*' ! -name '*.files-*' -printf '%f\n' | awk -v t="$(date -u -d '-30 days -1 minute' +%Y%m%dT%H%M%SZ)" '$0 < t' | wc -l)"
+check "false archives push out no real one" 0 "$(while read -r file; do [[ -e "$file" ]] || echo gone; done </real | wc -l)"
+check "archives that no backup needs are removed" 1 "$(($(find /old -name '*.files-app.*' ! -newermt '-1 day' | wc -l) <= 31))"
+alone=0
+for file in $(find /old -name '*.app.manifest.age' -newermt '-29 days' -printf '%f\n'); do
+  ls /old/*.app.files-app.tar.age | sed 's/.*\///' | awk -v m="${file%%.*}" 'substr($0,1,16) <= m {f=1} END {exit !f}' || alone=$((alone + 1))
+done
+check "every backup that is kept still has its files" 0 "$alone"
 check "other projects are left alone" 960 "$(find /old -name '*.app2.*' | wc -l)"
 
 /offsite/receive.sh --check /store 1 >&2
@@ -99,6 +111,30 @@ mkdir /missing
 check "once fixed, everything is sent to the new place" "0 1" "$(send) $(find /missing -name '*.files-lbreal-shop.*' | wc -l)"
 check "and one message says so" 2 "$(grep -c 'work again' /alerts)"
 check "that copy restores by itself" 0 "$(restore /missing lbreal-shop)"
+
+# The other server lost an archive that did not change since.
+find /missing -name '*.files-*' -delete; find /missing -name '*.config.*' -delete; sleep 1
+check "a lost archive is sent again" "0 1 1" "$(send) $(find /missing -name '*.files-lbreal-shop.*' | wc -l) $(find /missing -name '*.config.*' | wc -l)"
+check "and the backup restores" 0 "$(restore /missing lbreal-shop)"
+
+# Settings that would save nothing.
+echo 'ONLY="lbreal-shop"' >>/conf; sleep 1
+check "one project can be chosen" "0 0" "$(before=$(find /missing -name '*.LITEBASE.manifest.age' | wc -l); echo "$(send) $(($(find /missing -name '*.LITEBASE.manifest.age' | wc -l) - before))")"
+echo 'META_DB=nothing' >>/conf
+check "a project list that cannot be read is a failure" 1 "$(send)"
+settings /missing; echo 'ONLY="lbreal-shopp"' >>/conf
+check "so is a name that does not exist" 1 "$(send)"
+
+# The record changes only here: files that are not backed up, and a database called postgres.
+change() { docker exec lbreal-pg psql -XAtq -U litebase -d litebase_meta -c "BEGIN; SET LOCAL session_replication_role = replica; UPDATE litebase.projects SET $1 WHERE name = 'lbreal-shop'; COMMIT" >/dev/null; }
+files=$(docker exec lbreal-pg psql -XAtq -U litebase -d litebase_meta -c "SELECT storage_container_id FROM litebase.projects WHERE name = 'lbreal-shop'")
+mkdir /partly /named; settings /partly; change "storage_container_id = NULL"
+check "a backup without the files is saved" 0 "$(send)"
+check "but its restore check fails" "1 1" "$(restore /partly lbreal-shop) $(grep -c 'not in this backup' /last)"
+settings /named; change "database_name = 'postgres'"
+check "a database called postgres is saved" 0 "$(send)"
+check "and restores exactly" 0 "$(restore /named lbreal-shop)"
+change "database_name = 'shop', storage_container_id = '$files'"
 
 # Over SSH, with a key that can only add backups. ssh:// takes a port as well.
 ssh-keygen -qt ed25519 -N '' -f /sender && ssh-keygen -qt ed25519 -N '' -f /hostkey

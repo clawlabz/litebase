@@ -13,6 +13,7 @@ import {
   loadServiceConfig,
   ProjectError,
   projectPasswords,
+  requireFreeAddress,
   requireManaged,
   startStorage,
   type NewServices,
@@ -29,6 +30,25 @@ import type { Project } from "@/lib/types";
 export async function addServices(project: Project, wanted: NewServices): Promise<Project> {
   requireManaged(project);
   checkServiceSettings();
+  // One at a time: undoing a second request would remove what the first one added.
+  const client = await metaPool.connect();
+  const key = `litebase.services.${project.id}`;
+  try {
+    const lock = await client.query<{ ok: boolean }>("SELECT pg_try_advisory_lock(hashtext($1)) AS ok", [key]);
+    if (!lock.rows[0]!.ok) throw new ProjectError("Services of this project are being changed right now", 409);
+    try {
+      const current = await queryOne<Project>("SELECT * FROM projects WHERE id = $1", [project.id]);
+      if (!current) throw new ProjectError("Project not found", 404);
+      return await changeServices(current, wanted);
+    } finally {
+      await client.query("SELECT pg_advisory_unlock(hashtext($1))", [key]);
+    }
+  } finally {
+    client.release();
+  }
+}
+
+async function changeServices(project: Project, wanted: NewServices): Promise<Project> {
   if (project.status !== "active") throw new ProjectError("The project is not active", 409);
   if (!projectPasswords(project)) {
     throw new ProjectError("Projects made by older versions cannot use these services. Create a new project and move the data.", 409);
@@ -71,6 +91,7 @@ export async function addServices(project: Project, wanted: NewServices): Promis
     async () => {
       await withTransaction(async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(hashtext('litebase.projects'))");
+        await requireFreeAddress(client, publicUrl, project.id);
         const used = await client.query<UsedName>(
           "SELECT name, gotrue_port, postgrest_port, gateway_port FROM projects",
         );

@@ -1,7 +1,8 @@
 // Creating, starting and deleting a project. Each step either finishes or
 // reports an error; a project is "active" only when its services are running.
 import crypto from "node:crypto";
-import { createLocalPool, metaPool, query, queryOne, withTransaction } from "@/lib/db";
+import type { PoolClient } from "pg";
+import { createLocalPool, createProjectPool, metaPool, query, queryOne, queryProjectDb, withTransaction } from "@/lib/db";
 import {
   checkServiceSettings,
   createGatewayContainer,
@@ -83,6 +84,29 @@ export function ownerAccount(project: Project) {
 export function sqlAccount(project: Project) {
   if (project.management !== "adopted") return ownerAccount(project);
   return project.db_owner_role ? { role: project.db_owner_role } : undefined;
+}
+
+/** Adds a table or column. An adopted project's app must own what it uses. */
+export async function changeTables(project: Project, sql: string): Promise<void> {
+  if (project.management !== "adopted") {
+    await queryProjectDb(project, sql);
+    return;
+  }
+  const pool = createProjectPool(project, sqlAccount(project));
+  try {
+    await pool.query(sql);
+  } finally {
+    await pool.end();
+  }
+}
+
+/** One public address can only lead to one project. Call it while holding the projects lock. */
+export async function requireFreeAddress(client: PoolClient, publicUrl: string | null, projectId: string | null): Promise<void> {
+  if (!publicUrl) return;
+  const other = await client.query<{ name: string }>(
+    "SELECT name FROM projects WHERE public_url = $1 AND id IS DISTINCT FROM $2", [publicUrl, projectId],
+  );
+  if (other.rows[0]) throw new ProjectError(`${publicUrl} already belongs to the project ${other.rows[0].name}`, 409);
 }
 
 interface AuthRow extends Project, SmtpConfig {
@@ -218,6 +242,7 @@ export async function createProject(input: NewProject): Promise<Project> {
     if (used.rows.some((p) => p.name === input.name)) {
       throw new ProjectError("A project with this name already exists", 409);
     }
+    await requireFreeAddress(client, services.publicUrl, null);
     // Cleanup after a failure must only ever remove things this request created.
     if ((await databaseExists(dbName)) || (await rolesExist(input.name)) ||
         (await projectContainersExist(input.name))) {

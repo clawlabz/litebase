@@ -3,7 +3,7 @@ import { withAccess } from "@/lib/access";
 import { queryProjectDb } from "@/lib/db";
 import { isSafeIdentifier, safeIdentifier } from "@/lib/sql-utils";
 import { getProjectDb } from "@/lib/project-db";
-import { ProjectError, requireManaged } from "@/lib/projects";
+import { changeTables, ProjectError, requireManaged } from "@/lib/projects";
 import type { ApiResponse } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -63,7 +63,7 @@ async function handlePOST(
       parts.push(`DEFAULT ${body.defaultValue}`);
     }
 
-    await queryProjectDb(project, parts.join(" "));
+    await changeTables(project, parts.join(" "));
 
     return NextResponse.json(
       { success: true } satisfies ApiResponse,

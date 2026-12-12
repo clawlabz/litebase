@@ -16,7 +16,9 @@ Existing projects are not changed or restarted. New projects use GoTrue v2.199.0
 existing ones keep their version. To go back, start the previous Studio again: it
 works with the updated metadata database, and cannot delete or pause an adopted
 project. Projects that were given storage or a gateway keep running, but the
-previous Studio neither shows nor removes those services.
+previous Studio neither shows nor removes those services. It also does not know
+where an adopted project's database is: its table and SQL pages look for a database
+of that name on LiteBase's own server. Do not use them for adopted projects.
 
 ## Files and one address for everything
 
@@ -57,8 +59,9 @@ node scripts/adopt-project.mjs my-shop "My shop" \
   --storage=shop-storage --gateway=shop-gateway
 ```
 
-This only checks that the containers belong together: the same database, JWT
-secret and keys. Run it again with `--apply` to adopt the project.
+This only checks that the containers belong together: the same database on a network
+they share, JWT secret and keys. Run it again with `--apply` to adopt the project.
+It then also checks that the services' own accounts work in that database.
 
 **What changes.** LiteBase saves a record, with the keys it read from the
 containers. It creates the private network `litebase-admin-<name>`, with only
@@ -67,7 +70,7 @@ port, and open connections stay open. Nothing in the database changes.
 
 **What Studio can do.** Show the project and its settings, edit rows and users,
 and run SQL as the role that owns the app's tables. It refuses to delete, pause
-or reconfigure the project, or drop its tables and columns. The metadata database
+or reconfigure the project, drop its tables and columns, or change its extensions. The metadata database
 refuses too, so neither an older Studio nor a mistake there can do it. SQL that
 you type in the editor is not limited in this way.
 

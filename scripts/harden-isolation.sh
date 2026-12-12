@@ -19,7 +19,8 @@ esac
 q() { psql -XAtq -v ON_ERROR_STOP=1 "$@"; }
 
 dbs=$(q -d "$META" -c "SELECT d.datname FROM pg_database d
-  WHERE d.datallowconn AND (d.datname=current_database() OR d.datname IN (SELECT database_name FROM litebase.projects))
+  WHERE d.datallowconn AND (d.datname=current_database() OR d.datname IN (SELECT database_name FROM litebase.projects p
+      WHERE COALESCE(to_jsonb(p)->>'management','litebase')='litebase'))
     AND EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
       WHERE a.grantee=0 AND a.privilege_type='CONNECT') ORDER BY 1")
 if [[ -z "$dbs" ]]; then echo "All LiteBase databases are already closed to other accounts."; exit 0; fi

@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "sonner";
 import { useState, useEffect, useCallback } from "react";
 import {
   Card,
@@ -122,6 +123,8 @@ export function DatabaseTab({ projectId }: DatabaseTabProps) {
       const json = (await res.json()) as ApiResponse;
       if (json.success) {
         await fetchStats();
+      } else {
+        toast.error(json.error ?? "The extension was not changed");
       }
     } finally {
       setTogglingExt(null);

@@ -11,7 +11,7 @@
 # Run that from a timer here, because a broken sender cannot report itself.
 #
 # Keeps every backup for KEEP_ALL_DAYS (3), then one a day until KEEP_DAYS (30).
-# Archives of files and configuration: the newest KEEP_ARCHIVES (7) of each.
+# Archives of files and configuration stay as long as a kept backup needs them.
 set -euo pipefail
 umask 077
 export LC_ALL=C
@@ -33,6 +33,11 @@ if [[ "${1:-}" == --check ]]; then
 fi
 
 cd "${1:?usage: receive.sh <directory>}"
+# The sender asks before it lets a new backup refer to an older archive.
+if [[ "${SSH_ORIGINAL_COMMAND:-}" =~ ^have\ ([0-9]{8}T[0-9]{6}Z\.[A-Za-z0-9_-]+\.(files-[A-Za-z0-9_-]+|config)\.tar\.age)$ ]]; then
+  [[ -s "${BASH_REMATCH[1]}" ]] && echo yes
+  exit
+fi
 pattern='^put (([0-9]{8})T([0-9]{2})([0-9]{2})([0-9]{2})Z\.([A-Za-z][A-Za-z0-9_-]*)\.(globals\.sql|db-[A-Za-z0-9_-]+\.dump|files-[A-Za-z0-9_-]+\.tar|config\.tar|manifest)\.age) ([0-9a-f]{64})$'
 [[ "${SSH_ORIGINAL_COMMAND:-}" =~ $pattern ]] || { echo "refused" >&2; exit 1; }
 name=${BASH_REMATCH[1]} set=${BASH_REMATCH[6]} want=${BASH_REMATCH[8]}
@@ -67,6 +72,25 @@ for file in $(names 'globals.sql.age') $(names 'db-*.dump.age') $(names 'manifes
   # Parts without a manifest may belong to a backup that is still being sent.
   [[ "$keep" == *" $stamp "* || "$stamp" > "$all_after" ]] || rm -f -- "$file"
 done
+# A backup uses the newest archive from before it. The receiver cannot read which
+# one, so it also goes by arrival: a false archive that came later, with an earlier
+# time in its name, must not take the place of the real one.
+mapfile -t manifests < <(names 'manifest.age')
 for group in $( { names 'files-*.tar.age'; names 'config.tar.age'; } | cut -d. -f3 | sort -u); do
-  names "$group.tar.age" | head -n "-${KEEP_ARCHIVES:-7}" | while IFS= read -r file; do rm -f -- "$file"; done
+  needed=' '
+  mapfile -t archives < <(names "$group.tar.age" | sort -r)
+  for manifest in "${manifests[@]}"; do
+    [[ -f "$manifest" ]] || continue
+    named=''
+    for file in "${archives[@]}"; do
+      [[ ! "${file%%.*}" > "${manifest%%.*}" ]] || continue
+      [[ -n "$named" ]] || { named=$file; needed+="$file "; }
+      [[ ! "$file" -nt "$manifest" ]] || continue
+      needed+="$file "
+      break
+    done
+  done
+  for file in "${archives[@]}"; do
+    [[ "$needed" == *" $file "* || "${file%%.*}" > "$all_after" ]] || rm -f -- "$file"
+  done
 done

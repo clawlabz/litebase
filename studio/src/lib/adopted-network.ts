@@ -14,10 +14,17 @@ const studioContainer = () => process.env.LITEBASE_STUDIO_CONTAINER?.trim() || o
 
 const isMissing = (error: unknown) => (error as { statusCode?: number } | null)?.statusCode === 404;
 
-async function ensureNetwork(name: string): Promise<void> {
+/** Says whose network it is. Two LiteBase installations can share one server. */
+const LABEL = "litebase.adopted";
+type AdoptedRef = Pick<Project, "id" | "name">;
+
+async function ensureNetwork(name: string, projectId: string): Promise<void> {
   try {
     const info = await docker.getNetwork(name).inspect();
     if (!info.Internal) throw new Error(`The network ${name} is not private. Nothing was changed.`);
+    if (info.Labels?.[LABEL] !== projectId) {
+      throw new Error(`The network ${name} belongs to another adoption, perhaps of another LiteBase on this server. Use another name, or remove the network if it is left over.`);
+    }
     return;
   } catch (error) {
     if (!isMissing(error)) throw error;
@@ -28,7 +35,7 @@ async function ensureNetwork(name: string): Promise<void> {
     Internal: true,
     // The server itself gets no address here, so neither side reaches it this way.
     Options: { "com.docker.network.bridge.gateway_mode_ipv4": "isolated" },
-    Labels: { "litebase.adopted": name },
+    Labels: { [LABEL]: projectId },
   });
 }
 
@@ -48,10 +55,10 @@ async function join(network: string, containerRef: string, alias?: string): Prom
 const CHECK_EVERY = 30_000;
 const checked = new Map<string, number>();
 
-export async function openAdminNetwork(project: string, databaseContainer: string): Promise<void> {
-  const network = adminNetworkName(project);
-  await ensureNetwork(network);
-  await join(network, databaseContainer, adminHostName(project));
+export async function openAdminNetwork(project: AdoptedRef, databaseContainer: string): Promise<void> {
+  const network = adminNetworkName(project.name);
+  await ensureNetwork(network, project.id);
+  await join(network, databaseContainer, adminHostName(project.name));
   await join(network, studioContainer());
 }
 
@@ -63,15 +70,16 @@ export async function connectAdoptedDatabase(project: Project): Promise<void> {
   if (project.management !== "adopted" || !project.db_container_id) return;
   const last = checked.get(project.id) ?? 0;
   if (Date.now() - last < CHECK_EVERY) return;
-  await openAdminNetwork(project.name, project.db_container_id);
+  await openAdminNetwork(project, project.db_container_id);
   checked.set(project.id, Date.now());
 }
 
-/** Removes the network. The database container itself is left alone. */
-export async function closeAdminNetwork(project: string): Promise<void> {
-  const network = docker.getNetwork(adminNetworkName(project));
+/** Removes this project's own network. The database container itself is left alone. */
+export async function closeAdminNetwork(project: AdoptedRef): Promise<void> {
+  const network = docker.getNetwork(adminNetworkName(project.name));
   try {
-    const info = (await network.inspect()) as { Containers?: Record<string, unknown> };
+    const info = (await network.inspect()) as { Containers?: Record<string, unknown>; Labels?: Record<string, string> };
+    if (info.Labels?.[LABEL] !== project.id) return;
     for (const id of Object.keys(info.Containers ?? {})) {
       await network.disconnect({ Container: id });
     }

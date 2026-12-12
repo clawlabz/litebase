@@ -33,6 +33,7 @@ const docker = vi.hoisted(() => ({
   migrateStorage: async (_env: string[]): Promise<void> => {},
 }));
 const containers = docker.containers as Map<string, FakeContainer>;
+const networkLabels = new Map<string, Record<string, string>>();
 
 vi.mock("dockerode", () => {
   const missing = () => Object.assign(new Error("no such container"), { statusCode: 404 });
@@ -77,7 +78,10 @@ vi.mock("dockerode", () => {
       }
       async pull(image: string) { docker.pulled.push(image); return {}; }
       async listNetworks() { return docker.networks.map((Name) => ({ Name })); }
-      async createNetwork({ Name }: { Name: string }) { docker.networks.push(Name); }
+      async createNetwork({ Name, Labels }: { Name: string; Labels?: Record<string, string> }) {
+        docker.networks.push(Name);
+        networkLabels.set(Name, Labels ?? {});
+      }
       getVolume(name: string) {
         const need = () => { if (!docker.volumes.has(name)) throw missing(); };
         return {
@@ -91,6 +95,7 @@ vi.mock("dockerode", () => {
             if (!docker.networks.includes(network)) throw missing();
             return {
               Internal: true,
+              Labels: networkLabels.get(network),
               Containers: Object.fromEntries([...containers.values()].filter((c) => network in c.networks).map((c) => [c.id, {}])),
             };
           },
@@ -651,6 +656,16 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
     expect((await addServices(moved, { ...allServices, publicUrl: null })).gateway_container_id)
       .toBe(moved.gateway_container_id);
 
+    // Two at once: the second waits for nobody and breaks nothing.
+    const twice = await projects.createProject(input("twice"));
+    const results = await Promise.allSettled([1, 2].map(() => addServices(twice, { ...allServices, publicUrl: null })));
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(named("litebase-storage-twice")!.running && docker.volumes.has("litebase-storage-twice")).toBe(true);
+    await expect(addServices(twice, { ...allServices, publicUrl: "https://new.example.com" })).rejects.toThrow(/already belongs to the project later/);
+    await expect(projects.createProject(withServices("claims", { ...allServices, publicUrl: "https://new.example.com" }))).rejects.toThrow(/already belongs to the project later/);
+    expect(await row("claims")).toBeUndefined();
+    await projects.deleteProject(await row("twice"));
+
     // Storage that this request did not create is never removed.
     const other = await projects.createProject(input("kept"));
     docker.volumes.add("litebase-storage-kept");
@@ -725,7 +740,7 @@ describe.skipIf(!port)("adopting a project that LiteBase did not create", () => 
     await once(META, root, read("init-db.sql"));
     await once(META, root, read("migrations/001_project_isolation.sql"));
     await once(META, root, read("migrations/002_services_and_adoption.sql"));
-    await once("postgres", root, "DROP ROLE IF EXISTS shop_owner; CREATE ROLE shop_owner");
+    await once("postgres", root, "DROP ROLE IF EXISTS shop_owner; DROP ROLE IF EXISTS shop_service; CREATE ROLE shop_owner; CREATE ROLE shop_service LOGIN PASSWORD 'y'");
     await once(APP_DB, root, `CREATE SCHEMA auth; CREATE TABLE auth.users (id uuid, email text);
       INSERT INTO auth.users VALUES (gen_random_uuid(), 'a@example.com');
       GRANT CREATE ON SCHEMA public TO shop_owner; SET ROLE shop_owner; CREATE TABLE public.orders (id int)`);
@@ -755,7 +770,7 @@ describe.skipIf(!port)("adopting a project that LiteBase did not create", () => 
   });
 
   const startStack = () => {
-    const url = (host: string) => `postgres://x:y@${host}:5432/${APP_DB}`;
+    const url = (host: string) => `postgres://shop_service:y@${host}:5432/${APP_DB}`;
     for (const name of Object.values(stack)) containers.delete(name);
     run("studio", "litebase-studio:1", {});
     run(stack.database, "postgres:17", { POSTGRES_USER: root.user, POSTGRES_PASSWORD: root.password });
@@ -777,7 +792,7 @@ describe.skipIf(!port)("adopting a project that LiteBase did not create", () => 
     containers.clear();
     await meta.end();
     for (const db of [META, APP_DB]) await once("postgres", root, `DROP DATABASE ${db} WITH (FORCE)`);
-    await once("postgres", root, "DROP ROLE shop_owner");
+    await once("postgres", root, "DROP ROLE shop_owner; DROP ROLE shop_service");
   });
 
   const setEnv = (name: string, key: string, value: string) => {
@@ -798,6 +813,8 @@ describe.skipIf(!port)("adopting a project that LiteBase did not create", () => 
   test("containers that do not belong together are refused", async () => {
     const wrong: [string, () => void, RegExp][] = [
       ["another stack's database", () => setEnv(stack.rest, "PGRST_DB_URI", `postgres://x:y@live-db:5432/${APP_DB}`), /another database server/],
+      ["a database of the same name on another network", () => { named(stack.database)!.networks = { "test-internal": { Aliases: ["shop-db"] } }; }, /another database server/],
+      ["another stack's accounts", () => setEnv(stack.auth, "GOTRUE_DB_DATABASE_URL", `postgres://shop_service:live@shop-db:5432/${APP_DB}`), /does not accept the account of shop-auth/],
       ["another database name", () => setEnv(stack.storage, "DATABASE_URL", "postgres://x:y@shop-db:5432/other"), /different databases/],
       ["another JWT secret", () => setEnv(stack.rest, "PGRST_JWT_SECRET", "other"), /different JWT secrets/],
       ["keys that do not match", () => setEnv(stack.storage, "SERVICE_KEY", keys.anonKey), /keys are missing or do not match/],
@@ -833,6 +850,14 @@ describe.skipIf(!port)("adopting a project that LiteBase did not create", () => 
     expect((await editor.query("SELECT current_user::text AS me")).rows).toEqual([{ me: "shop_owner" }]);
     await editor.end();
 
+    await projects.changeTables(project, "CREATE TABLE public.made_here (id int)");
+    expect(await once(APP_DB, root, "SELECT tableowner FROM pg_tables WHERE tablename = 'made_here'")).toEqual([{ tableowner: "shop_owner" }]);
+    await once(APP_DB, root, "DROP TABLE public.made_here");
+    // It is on another server, so a database of that name here is not LiteBase's.
+    await meta.query("BEGIN; SET LOCAL session_replication_role = replica; UPDATE litebase.projects SET database_name = 'postgres' WHERE name = 'shop'; COMMIT");
+    expect(await (await import("@/lib/provision")).openDatabases(meta)).not.toContain("postgres");
+    await meta.query(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE litebase.projects SET database_name = '${APP_DB}' WHERE name = 'shop'; COMMIT`);
+
     const { addServices } = await import("@/lib/add-services");
     const { saveAndApply } = await import("@/lib/auth-settings");
     const { setTemplate } = await import("@/lib/template-store");
@@ -867,6 +892,23 @@ describe.skipIf(!port)("adopting a project that LiteBase did not create", () => 
     expect(named("shop-db")!.networks).not.toHaveProperty("litebase-admin-shop"); // beforeEach made a new one
     await connectAdoptedDatabase(project);
     for (const name of ["shop-db", "studio"]) expect(named(name)!.networks).toHaveProperty("litebase-admin-shop");
+  });
+
+  test("another LiteBase's network of the same name is never used or removed", async () => {
+    const { closeAdminNetwork, openAdminNetwork } = await import("@/lib/adopted-network");
+    const other = { id: "another", name: "shop" };
+    await expect(openAdminNetwork(other, "shop-db")).rejects.toThrow(/belongs to another adoption/);
+    await closeAdminNetwork(other);
+    expect(docker.networks).toContain("litebase-admin-shop");
+  });
+
+  test("stored files are never left out silently", async () => {
+    await adopt.releaseProject(await row());
+    await once(APP_DB, root, "CREATE SCHEMA storage; CREATE TABLE storage.objects AS SELECT 1 AS id");
+    await expect(adopt.adoptProject(request({ containers: { ...stack, storage: undefined }, anonKey: keys.anonKey, serviceRoleKey: keys.serviceRoleKey })))
+      .rejects.toThrow(/Give the storage container/);
+    await once(APP_DB, root, "DROP SCHEMA storage CASCADE");
+    await adopt.adoptProject(request());
   });
 
   test("releasing removes only the record and the private network", async () => {

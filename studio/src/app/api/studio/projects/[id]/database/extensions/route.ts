@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
 import { queryProjectDb } from "@/lib/db";
+import { ProjectError } from "@/lib/errors";
 import { getProjectDb } from "@/lib/project-db";
+import { requireManaged } from "@/lib/projects";
 import type { ApiResponse } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -38,6 +40,7 @@ async function handlePOST(
     const { id } = await params;
 
     const project = await getProjectDb(id);
+    requireManaged(project);
 
     const body = (await request.json()) as {
       name?: string;
@@ -91,7 +94,7 @@ async function handlePOST(
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : "Failed to manage extension";
-    const status = message === "Project not found" ? 404 : 500;
+    const status = error instanceof ProjectError ? error.status : message === "Project not found" ? 404 : 500;
     return NextResponse.json(
       { success: false, error: message } satisfies ApiResponse,
       { status },

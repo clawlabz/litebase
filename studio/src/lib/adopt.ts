@@ -1,8 +1,9 @@
 // Adopting a project that something else created, such as a Docker Compose file.
 // Nothing is moved, restarted, recreated or re-keyed. LiteBase reads the settings
 // of the running containers, checks that they belong together, and keeps a record.
+import { randomUUID } from "node:crypto";
 import { adminHostName, closeAdminNetwork, openAdminNetwork } from "@/lib/adopted-network";
-import { createProjectPool, queryOne, withTransaction } from "@/lib/db";
+import { createProjectPool, query, queryOne, withTransaction } from "@/lib/db";
 import { docker } from "@/lib/docker";
 import { verifyJwt } from "@/lib/jwt";
 import { ProjectError } from "@/lib/errors";
@@ -20,8 +21,8 @@ interface Found {
   readonly name: string;
   readonly image: string;
   readonly env: Env;
-  /** Every name other containers can use for it. */
-  readonly hosts: readonly string[];
+  /** For each of its networks, every name that means this container there. */
+  readonly hosts: Readonly<Record<string, readonly string[]>>;
 }
 
 const bad = (message: string) => new ProjectError(`${message}. Nothing was changed.`, 409);
@@ -42,9 +43,9 @@ async function readContainer(service: string, name: unknown): Promise<Found> {
     name,
     image: info.Config.Image,
     env: readEnv(info.Config.Env ?? []),
-    hosts: [name, ...Object.values(info.NetworkSettings.Networks).flatMap((n) => [
-      ...(n.Aliases ?? []), ...((n as { DNSNames?: string[] | null }).DNSNames ?? []), n.IPAddress,
-    ])].filter(Boolean),
+    hosts: Object.fromEntries(Object.entries(info.NetworkSettings.Networks).map(([network, n]) => [network, [
+      name, ...(n.Aliases ?? []), ...((n as { DNSNames?: string[] | null }).DNSNames ?? []), n.IPAddress,
+    ].filter(Boolean)])),
   };
 }
 
@@ -54,18 +55,34 @@ const readEnv = (lines: readonly string[]): Env =>
     return [line.slice(0, at), line.slice(at + 1)];
   }));
 
-/** The database a service really uses. It must be in the given container. */
-function databaseOf(found: Found, setting: string, database: Found): string {
+interface Login {
+  readonly service: string;
+  readonly database: string;
+  readonly user: string;
+  readonly password: string;
+}
+
+/**
+ * The database a service really uses, and its account there. It must be in the
+ * given container, on a network that both share: two stacks made from one file
+ * use the same names on different networks.
+ */
+function loginOf(found: Found, setting: string, database: Found): Login {
   let url: URL;
   try {
     url = new URL(found.env[setting] ?? "");
   } catch {
     throw bad(`${found.name} has no usable ${setting}`);
   }
-  if (!database.hosts.includes(url.hostname)) {
+  if (!Object.keys(found.hosts).some((network) => database.hosts[network]?.includes(url.hostname))) {
     throw bad(`${found.name} uses another database server, not ${database.name}`);
   }
-  return decodeURIComponent(url.pathname.slice(1));
+  return {
+    service: found.name,
+    database: decodeURIComponent(url.pathname.slice(1)),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+  };
 }
 
 interface Inspection {
@@ -75,6 +92,7 @@ interface Inspection {
   readonly serviceRoleKey: string;
   readonly adminUser: string;
   readonly adminPassword: string;
+  readonly logins: readonly Login[];
   readonly containers: AdoptProjectRequest["containers"];
 }
 
@@ -93,9 +111,13 @@ async function inspect(input: AdoptProjectRequest): Promise<Inspection> {
   if (ownName) throw bad(`${ownName.name} was created by LiteBase, so it cannot be adopted`);
 
   // These checks catch a mix of two stacks, such as test and production.
-  const dbName = databaseOf(auth, "GOTRUE_DB_DATABASE_URL", database);
-  const others = [databaseOf(rest, "PGRST_DB_URI", database), ...(storage ? [databaseOf(storage, "DATABASE_URL", database)] : [])];
-  if (!dbName || others.some((name) => name !== dbName)) throw bad("The containers use different databases");
+  const logins = [
+    loginOf(auth, "GOTRUE_DB_DATABASE_URL", database),
+    loginOf(rest, "PGRST_DB_URI", database),
+    ...(storage ? [loginOf(storage, "DATABASE_URL", database)] : []),
+  ];
+  const dbName = logins[0]!.database;
+  if (!dbName || logins.some((login) => login.database !== dbName)) throw bad("The containers use different databases");
   const jwtSecret = auth.env.GOTRUE_JWT_SECRET;
   if (!jwtSecret) throw bad(`${auth.name} has no GOTRUE_JWT_SECRET`);
   if (rest.env.PGRST_JWT_SECRET !== jwtSecret || (storage && storage.env.AUTH_JWT_SECRET !== jwtSecret)) {
@@ -119,7 +141,7 @@ async function inspect(input: AdoptProjectRequest): Promise<Inspection> {
       database_name: dbName,
       containers: all.map(({ service, name, image }) => ({ service, name, image })),
     },
-    jwtSecret, anonKey, serviceRoleKey, adminUser, adminPassword, containers,
+    jwtSecret, anonKey, serviceRoleKey, adminUser, adminPassword, logins, containers,
   };
 }
 
@@ -133,22 +155,43 @@ async function requireFree(input: AdoptProjectRequest): Promise<void> {
   if (taken) throw bad(`The name or a container already belongs to the project ${taken.name}`);
 }
 
+type Target = Pick<Project, "database_name" | "db_host" | "db_admin_user" | "db_admin_password">;
+
+/** The services' own accounts must work here. In another stack's database they do not. */
+async function checkLogins(project: Target, logins: readonly Login[]): Promise<void> {
+  for (const login of logins) {
+    const pool = createProjectPool({ ...project, db_admin_user: login.user, db_admin_password: login.password });
+    try {
+      await pool.query("SELECT 1");
+    } catch (error) {
+      throw bad(`The database does not accept the account of ${login.service} (${error instanceof Error ? error.message : "unknown error"})`);
+    } finally {
+      await pool.end();
+    }
+  }
+}
+
 /** Reads the database through the new private network. Changes nothing in it. */
-async function readDatabase(project: Pick<Project, "database_name" | "db_host" | "db_admin_user" | "db_admin_password">) {
+async function readDatabase(project: Target, hasStorage: boolean) {
   const pool = createProjectPool(project);
   try {
     const result = await pool.query<{
-      version: string; system_id: string; superuser: boolean; has_users: boolean; owner: string | null; tables: number;
+      version: string; system_id: string; superuser: boolean; has_users: boolean; has_files: boolean; owner: string | null; tables: number;
     }>(`SELECT current_setting('server_version') AS version,
           (SELECT system_identifier::text FROM pg_control_system()) AS system_id,
           (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser,
           to_regclass('auth.users') IS NOT NULL AS has_users,
+          to_regclass('storage.objects') IS NOT NULL AS has_files,
           (SELECT tableowner FROM pg_tables WHERE schemaname = 'public' GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1) AS owner,
           (SELECT count(*)::int FROM pg_tables WHERE schemaname = 'public') AS tables`);
     const found = result.rows[0]!;
     if (!found.has_users) throw bad("The database has no auth.users table");
     // Backups need to read every table and every account.
     if (!found.superuser) throw bad("The database administrator is not a superuser");
+    // Otherwise backups would leave the files out.
+    if (found.has_files && !hasStorage && (await pool.query("SELECT 1 FROM storage.objects LIMIT 1")).rowCount) {
+      throw bad("The database lists stored files. Give the storage container too");
+    }
     const users = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM auth.users");
     return { ...found, users: users.rows[0]!.n };
   } finally {
@@ -167,17 +210,20 @@ export async function adoptProject(input: AdoptProjectRequest): Promise<Adoption
     db_admin_user: found.adminUser,
     db_admin_password: found.adminPassword,
   };
+  const project = { id: randomUUID(), name: input.name };
   try {
-    await openAdminNetwork(input.name, found.containers.database);
-    const database = await readDatabase(target);
+    await openAdminNetwork(project, found.containers.database);
+    const database = await readDatabase(target, Boolean(found.containers.storage));
+    await checkLogins(target, found.logins);
     const base = found.report.public_url;
-    const row = await queryOne<{ id: string }>(
+    await query(
       `INSERT INTO projects (
-         name, display_name, database_name, jwt_secret, anon_key, service_role_key, management, status,
+         id, name, display_name, database_name, jwt_secret, anon_key, service_role_key, management, status,
          public_url, gotrue_url, postgrest_url, db_host, db_admin_user, db_admin_password, db_owner_role, db_system_id,
          db_container_id, gotrue_container_id, postgrest_container_id, storage_container_id, gateway_container_id
-       ) VALUES ($1,$2,$3,$4,$5,$6,'adopted','active',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,'adopted','active',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
       [
+        project.id,
         input.name, input.displayName, target.database_name, found.jwtSecret, found.anonKey, found.serviceRoleKey,
         base, base && `${base}/auth/v1`, base && `${base}/rest/v1`,
         target.db_host, target.db_admin_user, target.db_admin_password, database.owner, database.system_id,
@@ -187,15 +233,13 @@ export async function adoptProject(input: AdoptProjectRequest): Promise<Adoption
     );
     return {
       ...found.report,
-      project_id: row!.id,
+      project_id: project.id,
       postgres_version: database.version,
       tables: database.tables,
       users: database.users,
     };
   } catch (error) {
-    // Two requests for one name: the other one may be using the network now.
-    const other = await queryOne("SELECT 1 FROM projects WHERE name = $1", [input.name]).catch(() => ({}));
-    if (!other) await closeAdminNetwork(input.name);
+    await closeAdminNetwork(project);
     throw error;
   }
 }
@@ -208,7 +252,7 @@ export async function releaseProject(project: Project): Promise<void> {
     await client.query("SELECT set_config('litebase.release_project', $1, true)", [project.id]);
     await client.query("DELETE FROM projects WHERE id = $1", [project.id]);
   });
-  await closeAdminNetwork(project.name);
+  await closeAdminNetwork(project);
 }
 
 /** The settings an adopted project really runs with, without secrets. */

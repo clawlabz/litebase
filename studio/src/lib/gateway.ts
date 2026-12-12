@@ -130,6 +130,7 @@ export function proxySettings(): ProxySettings | null {
 
 /** Routes the public address to this gateway, and http to https. */
 export function proxyLabels(project: string, publicUrl: string, proxy: ProxySettings): Record<string, string> {
+  // Project names have no "_", so "a" and "a-http" cannot mix.
   const id = `litebase-${project}`;
   const { host, hostname, port } = new URL(checkPublicUrl(publicUrl));
   if (port) throw new ProjectError(`The public address cannot have a port: ${host}`, 400);
@@ -137,10 +138,10 @@ export function proxyLabels(project: string, publicUrl: string, proxy: ProxySett
   return {
     "traefik.enable": "true",
     "traefik.docker.network": proxy.network,
-    [`${router}-http.rule`]: `Host(\`${hostname}\`)`,
-    [`${router}-http.entrypoints`]: proxy.http,
-    [`${router}-http.middlewares`]: `${id}-https`,
-    [`traefik.http.middlewares.${id}-https.redirectscheme.scheme`]: "https",
+    [`${router}_http.rule`]: `Host(\`${hostname}\`)`,
+    [`${router}_http.entrypoints`]: proxy.http,
+    [`${router}_http.middlewares`]: `${id}_https`,
+    [`traefik.http.middlewares.${id}_https.redirectscheme.scheme`]: "https",
     [`${router}.rule`]: `Host(\`${hostname}\`)`,
     [`${router}.entrypoints`]: proxy.https,
     [`${router}.tls`]: "true",

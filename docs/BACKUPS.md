@@ -33,9 +33,9 @@ That key can only add new, encrypted files. Someone who breaks into the sending
 server cannot read, replace or delete any backup. They could fill the disk, so
 watch its free space.
 
-Every backup is kept for 3 days, then one a day for 30 days, and the 7 newest
-archives of files and configuration. To change this, put `KEEP_ALL_DAYS`,
-`KEEP_DAYS` or `KEEP_ARCHIVES` in the command: `command="KEEP_DAYS=90 /opt/..."`.
+Every backup is kept for 3 days, then one a day for 30 days, together with the
+archives of files and configuration it needs. To change this, put `KEEP_ALL_DAYS`
+or `KEEP_DAYS` in the command: `command="KEEP_DAYS=90 /opt/..."`.
 
 A sender that is switched off cannot raise an alarm. So let this server check, from a
 timer that tells you when the command fails:
@@ -95,8 +95,9 @@ from a password manager instead of a file.
 `KEEP=1` leaves the checked copy running, so you can look at it or copy single
 rows out of it. To replace a whole project, start an empty PostgreSQL server of the
 same version, then restore `globals.sql`, each `db-*.dump` with
-`pg_restore --create`, and the files into the storage container's folder, in that
-order. `age -d -i key.txt <file>` decrypts each part. Practise this before you need it.
+`pg_restore --create -d template1`, and the files into the storage container's folder, in that
+order. `age -d -i key.txt <file>` decrypts each part. A database
+called `postgres` already exists on a new server: drop the empty one first. Practise this before you need it.
 
 ## Limits
 

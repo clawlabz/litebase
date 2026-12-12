@@ -3,6 +3,7 @@ import { withAccess } from "@/lib/access";
 import { queryProjectDb } from "@/lib/db";
 import { safeIdentifier, isSafeIdentifier } from "@/lib/sql-utils";
 import { getProjectDb } from "@/lib/project-db";
+import { changeTables } from "@/lib/projects";
 import type { ApiResponse, TableInfo, CreateTableRequest } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -115,7 +116,7 @@ async function handlePOST(
     });
 
     const sql = `CREATE TABLE ${tableName} (\n  ${columnDefs.join(",\n  ")}\n)`;
-    await queryProjectDb(project, sql);
+    await changeTables(project, sql);
 
     return NextResponse.json(
       { success: true, data: { name: body.name } } satisfies ApiResponse<{ name: string }>,

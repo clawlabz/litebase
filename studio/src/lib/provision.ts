@@ -44,7 +44,7 @@ export async function openDatabases(admin: Pool): Promise<string[]> {
   const result = await admin.query<{ datname: string }>(
     `SELECT d.datname FROM pg_database d
       WHERE d.datallowconn AND (d.datname = current_database()
-        OR d.datname IN (SELECT database_name FROM litebase.projects))
+        OR d.datname IN (SELECT database_name FROM litebase.projects WHERE management = 'litebase'))
         AND EXISTS (
           SELECT 1 FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
            WHERE a.grantee = 0 AND a.privilege_type = 'CONNECT')
