@@ -75,6 +75,9 @@ One project's failure does not stop the others. After 3 failures in a row you ge
 an alert, then one a day, and one when it works again. If an adopted project's
 container suddenly holds another database, it is not saved under the old name.
 
+A backup never waits more than 5 seconds for a table that is being changed. It then
+counts as failed, and the next one runs an hour later.
+
 ## 4. Check that backups restore
 
 On a private computer with Docker, `age` and the private key, copy the backups over and run:

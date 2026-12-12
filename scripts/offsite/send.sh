@@ -59,7 +59,9 @@ database() { # set container user database
   [[ "$db" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Unsupported database name: $db" >&2; return 1; }
   coproc SESSION { docker exec -i "$container" psql -XAtq -v ON_ERROR_STOP=1 -U "$user" -d "$db" 2>"$work/session.log"; }
   local out=${SESSION[0]} in=${SESSION[1]} pid=$SESSION_PID
-  echo "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();" >&"$in"
+  # Give up soon when someone changes a table right now. Otherwise that change waits
+  # for this session, the dump waits for the change, and the app waits for both.
+  echo "SET lock_timeout = '5s'; BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();" >&"$in"
   if ! read -r -t 60 snapshot <&"$out" || [[ ! "$snapshot" =~ ^[0-9A-Fa-f-]+$ ]]; then
     cat "$work/session.log" >&2
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
@@ -71,10 +73,12 @@ database() { # set container user database
   while IFS= read -r -t 600 line <&"$out" && [[ "$line" != END ]]; do echo "is $db $line"; done >>"$work/manifest"
   [[ "$line" == END ]] || { cat "$work/session.log" >&2; echo "Could not describe $db" >&2; status=1; }
   if [[ $status = 0 ]]; then
-    docker exec "$container" pg_dump -U "$user" -d "$db" -Fc --create --snapshot="$snapshot" | piece "$stamp.$set.db-$db.dump.age" || status=1
+    docker exec "$container" pg_dump -U "$user" -d "$db" -Fc --create --lock-wait-timeout=5s --snapshot="$snapshot" | age -r "$AGE_RECIPIENT" -o "$work/piece" || status=1
   fi
   echo 'COMMIT; \q' >&"$in" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
+  # Only now, so that a slow connection never keeps the tables locked.
+  [[ $status != 0 ]] || upload "$stamp.$set.db-$db.dump.age" || status=1
   return $status
 }
 

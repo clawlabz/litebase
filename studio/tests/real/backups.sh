@@ -126,6 +126,27 @@ check "a project list that cannot be read is a failure" 1 "$(send)"
 settings /missing; echo 'ONLY="lbreal-shopp"' >>/conf
 check "so is a name that does not exist" 1 "$(send)"
 
+# A table is being changed while the backup runs: it must give up, not hold up the app.
+settings /missing; echo 'ONLY="lbreal-shop"' >>/conf; sleep 1
+shop() { docker exec lbreal-shop-db psql -XAtq -U shopadmin -d shop -c "$1"; }
+shop 'BEGIN; LOCK TABLE orders IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(40); COMMIT' >/dev/null &
+sleep 2; from=$SECONDS
+check "a backup gives up when a table is being changed" "1 1" "$(send) $((SECONDS - from < 20))"
+wait
+# The change comes after the description, but before the dump.
+mkdir -p /slow; cat >/slow/docker <<'D'
+#!/bin/bash
+case "$*" in *pg_dump\ *) touch /slow/now; sleep 3 ;; esac
+exec "$(PATH=${PATH#/slow:} command -v docker)" "$@"
+D
+chmod +x /slow/docker
+( until [[ -e /slow/now ]]; do sleep 0.1; done; from=$SECONDS; shop 'ALTER TABLE orders ADD COLUMN later int'; shop 'ALTER TABLE orders DROP COLUMN later'; echo $((SECONDS - from)) >/waited ) &
+check "also between its two steps" 1 "$(PATH=/slow:$PATH send)"
+wait
+check "and the change goes through within seconds" 1 "$(($(cat /waited) < 15))"
+sleep 1
+check "the next backup works again" 0 "$(send)"
+
 # The record changes only here: files that are not backed up, and a database called postgres.
 change() { docker exec lbreal-pg psql -XAtq -U litebase -d litebase_meta -c "BEGIN; SET LOCAL session_replication_role = replica; UPDATE litebase.projects SET $1 WHERE name = 'lbreal-shop'; COMMIT" >/dev/null; }
 files=$(docker exec lbreal-pg psql -XAtq -U litebase -d litebase_meta -c "SELECT storage_container_id FROM litebase.projects WHERE name = 'lbreal-shop'")
