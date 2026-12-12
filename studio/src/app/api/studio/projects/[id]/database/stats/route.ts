@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
+import { getProjectDb } from "@/lib/project-db";
 import type { ApiResponse } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -41,26 +42,14 @@ async function handleGET(
   try {
     const { id } = await params;
 
-    const project = await queryOne<{ database_name: string }>(
-      "SELECT database_name FROM projects WHERE id = $1",
-      [id],
-    );
-
-    if (!project) {
-      return NextResponse.json(
-        { success: false, error: "Project not found" } satisfies ApiResponse,
-        { status: 404 },
-      );
-    }
-
-    const dbName = project.database_name;
+    const project = await getProjectDb(id);
 
     // Total database size
     const sizeResult = await queryProjectDb<{
       size_pretty: string;
       size_bytes: string;
     }>(
-      dbName,
+      project,
       `SELECT
         pg_size_pretty(pg_database_size(current_database())) AS size_pretty,
         pg_database_size(current_database())::text AS size_bytes`,
@@ -78,7 +67,7 @@ async function handleGET(
       total_size: string;
       index_size: string;
     }>(
-      dbName,
+      project,
       `SELECT
         s.relname AS table_name,
         COALESCE(s.n_live_tup, 0)::text AS row_estimate,
@@ -102,7 +91,7 @@ async function handleGET(
 
     // Active connections
     const connResult = await queryProjectDb<{ cnt: string }>(
-      dbName,
+      project,
       `SELECT count(*)::text AS cnt
        FROM pg_stat_activity
        WHERE datname = current_database()`,
@@ -115,7 +104,7 @@ async function handleGET(
       installed_version: string;
       comment: string | null;
     }>(
-      dbName,
+      project,
       `SELECT name, installed_version, comment
        FROM pg_available_extensions
        WHERE installed_version IS NOT NULL

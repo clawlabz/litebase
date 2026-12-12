@@ -1,4 +1,5 @@
-import { Pool, type PoolClient, type QueryResult } from "pg";
+import { Pool, type PoolClient, type PoolConfig, type QueryResult } from "pg";
+import type { Project } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
 // Meta database pool (litebase_meta) -- shared across all API routes
@@ -62,23 +63,28 @@ export async function queryOne<T extends Record<string, any> = Record<string, un
 // Connect to a *specific* project database (for admin operations)
 // ---------------------------------------------------------------------------
 
-export function createProjectPool(
-  dbName: string,
-  account?: { readonly user: string; readonly password: string },
-): Pool {
+/** Where a project's database is. Passing only a name would miss db_host. */
+export type ProjectDb = Pick<
+  Project,
+  "database_name" | "db_host" | "db_admin_user" | "db_admin_password"
+>;
+
+interface Account {
+  readonly user: string;
+  readonly password: string;
+}
+
+/** Signs in as the administrator, then acts as this role from the start. */
+interface ActAs {
+  readonly role: string;
+}
+
+function openPool(config: PoolConfig): Pool {
   const pool = new Pool({
-    host: process.env.PG_HOST ?? "localhost",
-    port: Number(process.env.PG_PORT ?? 5432),
-    user: account?.user ?? process.env.PG_USER ?? "postgres",
-    password: account?.password ?? process.env.PG_PASSWORD ?? "postgres",
-    database: dbName,
     max: 5,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 5_000,
-    ssl:
-      process.env.NODE_ENV === "production" && process.env.PG_SSL !== "disable"
-        ? { rejectUnauthorized: false }
-        : undefined,
+    ...config,
   });
   pool.on("error", (error) => {
     console.error("Lost an idle project database connection:", error.message);
@@ -86,19 +92,54 @@ export function createProjectPool(
   return pool;
 }
 
+/** A database on LiteBase's own PostgreSQL server. */
+export function createLocalPool(dbName: string, account?: Account): Pool {
+  return openPool({
+    host: process.env.PG_HOST ?? "localhost",
+    port: Number(process.env.PG_PORT ?? 5432),
+    user: account?.user ?? process.env.PG_USER ?? "postgres",
+    password: account?.password ?? process.env.PG_PASSWORD ?? "postgres",
+    database: dbName,
+    ssl:
+      process.env.NODE_ENV === "production" && process.env.PG_SSL !== "disable"
+        ? { rejectUnauthorized: false }
+        : undefined,
+  });
+}
+
+/**
+ * A project's database, as the administrator unless an account is given.
+ * An adopted project has its own PostgreSQL server, on a private Docker network.
+ */
+export function createProjectPool(project: ProjectDb, account?: Account | ActAs): Pool {
+  if (!project.db_host) {
+    if (account && !("user" in account)) throw new Error("Only adopted projects use a role");
+    return createLocalPool(project.database_name, account);
+  }
+  if (account && !("role" in account)) throw new Error("Adopted projects have no LiteBase account");
+  return openPool({
+    host: project.db_host,
+    port: 5432,
+    user: project.db_admin_user ?? undefined,
+    password: project.db_admin_password ?? undefined,
+    database: project.database_name,
+    ...(account ? { options: `-c role=${account.role}` } : {}),
+  });
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function queryProjectDb<T extends Record<string, any> = Record<string, unknown>>(
-  dbName: string,
+  project: ProjectDb,
   sql: string,
   values?: readonly unknown[],
 ): Promise<QueryResult<T>> {
-  const pool = createProjectPool(dbName);
+  const pool = createProjectPool(project);
   try {
     return await pool.query<T>(sql, values as unknown[]);
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : "Unknown database error";
-    throw new Error(`Project DB (${dbName}) query failed: ${message}`);
+    throw new Error(`Project DB (${project.database_name}) query failed: ${message}`);
   } finally {
     await pool.end();
   }

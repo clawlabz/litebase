@@ -1,23 +1,14 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
 import { isSafeIdentifier, safeIdentifier } from "@/lib/sql-utils";
+import { getProjectDb } from "@/lib/project-db";
+import { ProjectError, requireManaged } from "@/lib/projects";
 import type { ApiResponse, TableSchema, ColumnInfo, IndexInfo } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
 // Helper
 // ---------------------------------------------------------------------------
-
-async function getDbName(projectId: string): Promise<string> {
-  const project = await queryOne<{ database_name: string }>(
-    "SELECT database_name FROM projects WHERE id = $1",
-    [projectId],
-  );
-  if (!project) {
-    throw new Error("Project not found");
-  }
-  return project.database_name;
-}
 
 // ---------------------------------------------------------------------------
 // GET /api/studio/projects/[id]/tables/[tableName] — table schema
@@ -37,7 +28,7 @@ async function handleGET(
       );
     }
 
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
 
     // Columns with primary key + foreign key info
     const colResult = await queryProjectDb<{
@@ -49,7 +40,7 @@ async function handleGET(
       is_pk: boolean;
       fk_ref: string | null;
     }>(
-      dbName,
+      project,
       `SELECT
         c.column_name,
         c.data_type,
@@ -107,7 +98,7 @@ async function handleGET(
       is_unique: boolean;
       is_primary: boolean;
     }>(
-      dbName,
+      project,
       `SELECT
         i.relname AS index_name,
         string_agg(a.attname, ',' ORDER BY array_position(ix.indkey, a.attnum)) AS column_names,
@@ -139,7 +130,7 @@ async function handleGET(
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : "Failed to get table schema";
-    const status = message === "Project not found" ? 404 : 500;
+    const status = error instanceof ProjectError ? error.status : message === "Project not found" ? 404 : 500;
     return NextResponse.json(
       { success: false, error: message } satisfies ApiResponse,
       { status },
@@ -165,8 +156,9 @@ async function handleDELETE(
       );
     }
 
-    const dbName = await getDbName(id);
-    await queryProjectDb(dbName, `DROP TABLE IF EXISTS ${safeIdentifier(tableName)}`);
+    const project = await getProjectDb(id);
+    requireManaged(project);
+    await queryProjectDb(project, `DROP TABLE IF EXISTS ${safeIdentifier(tableName)}`);
 
     return NextResponse.json(
       { success: true } satisfies ApiResponse,
@@ -174,7 +166,7 @@ async function handleDELETE(
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : "Failed to drop table";
-    const status = message === "Project not found" ? 404 : 500;
+    const status = error instanceof ProjectError ? error.status : message === "Project not found" ? 404 : 500;
     return NextResponse.json(
       { success: false, error: message } satisfies ApiResponse,
       { status },

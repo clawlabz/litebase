@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
+import { getProjectDb } from "@/lib/project-db";
 import type { ApiResponse } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -36,17 +37,7 @@ async function handlePOST(
   try {
     const { id } = await params;
 
-    const project = await queryOne<{ database_name: string }>(
-      "SELECT database_name FROM projects WHERE id = $1",
-      [id],
-    );
-
-    if (!project) {
-      return NextResponse.json(
-        { success: false, error: "Project not found" } satisfies ApiResponse,
-        { status: 404 },
-      );
-    }
+    const project = await getProjectDb(id);
 
     const body = (await request.json()) as {
       name?: string;
@@ -81,12 +72,12 @@ async function handlePOST(
 
     if (body.action === "enable") {
       await queryProjectDb(
-        project.database_name,
+        project,
         `CREATE EXTENSION IF NOT EXISTS ${quotedName}`,
       );
     } else {
       await queryProjectDb(
-        project.database_name,
+        project,
         `DROP EXTENSION IF EXISTS ${quotedName}`,
       );
     }

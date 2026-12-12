@@ -1,23 +1,29 @@
 // Environment variables for a project's GoTrue and PostgREST containers.
 import { projectRoles, type DbPasswords } from "@/lib/provision";
-import type { AuthProviders, SmtpConfig } from "@/lib/types";
+import type { AuthProviders, SmsHook, SmtpConfig } from "@/lib/types";
 
 export interface ServiceConfig {
   readonly id: string;
   readonly name: string;
   readonly dbName: string;
   /** Null for older projects, which still use the shared account. */
-  readonly passwords: DbPasswords | null;
+  readonly passwords: (DbPasswords & { readonly storage: string | null }) | null;
   readonly jwtSecret: string;
+  readonly anonKey: string;
+  readonly serviceRoleKey: string;
   readonly gotruePort: number;
   readonly postgrestPort: number;
   readonly gotrueUrl: string;
+  /** Null without a gateway. */
+  readonly gatewayPort: number | null;
+  readonly publicUrl: string | null;
   readonly siteUrl: string | null;
   readonly enableSignup: boolean;
   readonly autoconfirm: boolean;
   readonly jwtExpiry: number;
   readonly redirectUrls: readonly string[];
   readonly providers: AuthProviders;
+  readonly smsHook: SmsHook | null;
   readonly smtp: SmtpConfig | null;
   /** Subjects of the templates edited in Studio, by GoTrue template name. */
   readonly templateSubjects: Readonly<Record<string, string>>;
@@ -25,11 +31,14 @@ export interface ServiceConfig {
 
 export type Env = Readonly<Record<string, string>>;
 
-function dbUrl(config: ServiceConfig, service: "auth" | "rest"): string {
+function dbUrl(config: ServiceConfig, service: "auth" | "rest" | "storage"): string {
   const user = config.passwords
     ? projectRoles(config.name)[service]
     : (process.env.PG_USER ?? "postgres");
-  const password = config.passwords?.[service] ?? process.env.PG_PASSWORD ?? "postgres";
+  const password = config.passwords
+    ? config.passwords[service]
+    : (process.env.PG_PASSWORD ?? "postgres");
+  if (!password) throw new Error(`The project has no ${service} account`);
   // Containers may reach PostgreSQL at a different address than Studio does.
   const host = process.env.SERVICE_PG_HOST ?? process.env.PG_HOST ?? "localhost";
   const port = process.env.SERVICE_PG_PORT ?? process.env.PG_PORT ?? "5432";
@@ -43,6 +52,23 @@ export function gotrueSettingsEnv(config: ServiceConfig): Env {
     GOTRUE_DISABLE_SIGNUP: String(!config.enableSignup),
     GOTRUE_MAILER_AUTOCONFIRM: String(config.autoconfirm),
   };
+  if (config.gatewayPort !== null) {
+    env.API_EXTERNAL_URL = config.gotrueUrl;
+    // Set by the gateway. Without it, all visitors would share one rate limit.
+    env.GOTRUE_RATE_LIMIT_HEADER = "X-Client-Address";
+    env.GOTRUE_CORS_ALLOWED_HEADERS = "apikey,x-supabase-api-version";
+    // GoTrue builds links in emails from the host only and drops /auth/v1.
+    const verify = `${new URL(config.gotrueUrl).pathname.replace(/\/$/, "")}/verify`;
+    for (const type of ["CONFIRMATION", "RECOVERY", "INVITE", "EMAIL_CHANGE"]) {
+      env[`GOTRUE_MAILER_URLPATHS_${type}`] = verify;
+    }
+  }
+  if (config.smsHook) {
+    env.GOTRUE_EXTERNAL_PHONE_ENABLED = String(config.smsHook.enabled);
+    env.GOTRUE_HOOK_SEND_SMS_ENABLED = String(config.smsHook.enabled);
+    env.GOTRUE_HOOK_SEND_SMS_URI = config.smsHook.url;
+    env.GOTRUE_HOOK_SEND_SMS_SECRETS = config.smsHook.secret;
+  }
   if (config.siteUrl) env.GOTRUE_SITE_URL = config.siteUrl;
   if (config.redirectUrls.length > 0) {
     env.GOTRUE_URI_ALLOW_LIST = config.redirectUrls.join(",");
@@ -120,6 +146,24 @@ export function postgrestEnv(config: ServiceConfig): Env {
     // New projects have no storage or graphql_public schema.
     PGRST_DB_SCHEMAS: config.passwords ? "public" : "public,storage,graphql_public",
     PGRST_DB_EXTRA_SEARCH_PATH: "public",
+  };
+}
+
+export function storageEnv(config: ServiceConfig): Env {
+  return {
+    ANON_KEY: config.anonKey,
+    SERVICE_KEY: config.serviceRoleKey,
+    AUTH_JWT_SECRET: config.jwtSecret,
+    DATABASE_URL: dbUrl(config, "storage"),
+    // LiteBase creates the accounts. This one cannot.
+    DB_INSTALL_ROLES: "false",
+    FILE_SIZE_LIMIT: "52428800",
+    STORAGE_BACKEND: "file",
+    FILE_STORAGE_BACKEND_PATH: "/var/lib/storage",
+    TENANT_ID: config.name,
+    REGION: "local",
+    GLOBAL_S3_BUCKET: config.name,
+    ENABLE_IMAGE_TRANSFORMATION: "false",
   };
 }
 

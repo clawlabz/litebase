@@ -10,6 +10,8 @@ import type { ApiResponse, Project } from "@/lib/types";
 // ---------------------------------------------------------------------------
 
 interface ConnectionInfo {
+  /** One address for supabase-js. Empty without a gateway. */
+  readonly public_url: string;
   readonly direct_url: string;
   readonly pooled_url: string;
   readonly api_url: string;
@@ -48,9 +50,10 @@ async function handleGET(
     const directUrl = databaseUrl(project);
 
     const connections: ConnectionInfo = {
+      public_url: project.public_url ?? (project.gateway_port ? `http://localhost:${project.gateway_port}` : ""),
       direct_url: isAdmin ? directUrl : hidden,
       // The connection pooler only knows the shared account.
-      pooled_url: !isAdmin || projectPasswords(project)
+      pooled_url: !isAdmin || !directUrl || projectPasswords(project)
         ? ""
         : directUrl.replace(/:\d+\/(?=[^/]*$)/, ":6432/"),
       api_url: project.postgrest_url ?? `http://localhost:${project.postgrest_port}`,

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
 import { queryOne } from "@/lib/db";
 import { publicProject } from "@/lib/project-view";
-import { stopProjectContainers } from "@/lib/docker";
+import { errorResponse, pauseProject } from "@/lib/projects";
 import type { ApiResponse, Project, PublicProject } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -27,33 +27,13 @@ async function handlePOST(
       );
     }
 
-    if (project.status !== "active") {
-      return NextResponse.json(
-        { success: false, error: "Only an active project can be paused" } satisfies ApiResponse,
-        { status: 400 },
-      );
-    }
-
-    // Stop containers
-    // Throws unless both services are really stopped.
-    await stopProjectContainers(project.name);
-
-    // Update status
-    const updated = await queryOne<Project>(
-      "UPDATE projects SET status = 'paused', updated_at = now() WHERE id = $1 RETURNING *",
-      [id],
-    );
+    const updated = await pauseProject(project);
 
     return NextResponse.json(
-      { success: true, data: updated ? publicProject(updated) : null } satisfies ApiResponse<PublicProject | null>,
+      { success: true, data: publicProject(updated) } satisfies ApiResponse<PublicProject>,
     );
   } catch (error: unknown) {
-    const message =
-      error instanceof Error ? error.message : "Failed to pause project";
-    return NextResponse.json(
-      { success: false, error: message } satisfies ApiResponse,
-      { status: 500 },
-    );
+    return errorResponse(error, "Failed to pause project");
   }
 }
 

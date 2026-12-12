@@ -1,33 +1,46 @@
 // Creating, starting and deleting a project. Each step either finishes or
 // reports an error; a project is "active" only when its services are running.
 import crypto from "node:crypto";
-import { createProjectPool, metaPool, query, queryOne, withTransaction } from "@/lib/db";
+import { createLocalPool, metaPool, query, queryOne, withTransaction } from "@/lib/db";
 import {
   checkServiceSettings,
+  createGatewayContainer,
   createProjectContainers,
+  createStorageContainer,
   getContainerStatus,
+  nextFreeGatewayPort,
   nextFreePorts,
   projectContainersExist,
   removeProjectContainers,
   startProjectContainers,
+  stopProjectContainers,
 } from "@/lib/docker";
+import { ProjectError } from "@/lib/errors";
 import { EMAIL_TEMPLATE_TYPES } from "@/lib/email-templates";
+import { checkPublicUrl } from "@/lib/gateway";
 import { getGlobalSmtpConfig } from "@/lib/global-config";
 import { generateProjectKeys } from "@/lib/jwt";
 import {
   createProjectDatabase,
+  createStorageAccount,
   dropProjectDatabase,
   newPasswords,
+  newSecret,
   projectRoles,
   type DbPasswords,
 } from "@/lib/provision";
 import type { ServiceConfig } from "@/lib/service-env";
-import type { AuthProviders, Project, SmtpConfig } from "@/lib/types";
+import type { AddServicesRequest, AuthProviders, Project, SmsHook, SmtpConfig } from "@/lib/types";
 
-export class ProjectError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-  }
+export { ProjectError };
+
+/** Adopted projects are watched, never changed. The database enforces this too. */
+export function requireManaged(project: Pick<Project, "management" | "display_name">): void {
+  if (project.management !== "adopted") return;
+  throw new ProjectError(
+    `${project.display_name} was adopted, so LiteBase does not change it. Make this change where its containers are managed.`,
+    409,
+  );
 }
 
 // With this limit, every PostgreSQL name built from it stays under 63 bytes.
@@ -58,12 +71,18 @@ export function projectPasswords(project: Project): DbPasswords | null {
   return owner && auth && rest ? { owner, auth, rest } : null;
 }
 
-/** The account the app and the SQL editor use. Older projects use the shared one. */
+/** The account the app uses. Older projects use the shared one. */
 export function ownerAccount(project: Project) {
   const passwords = projectPasswords(project);
   return passwords
     ? { user: projectRoles(project.name).owner, password: passwords.owner }
     : undefined;
+}
+
+/** Who the SQL editor is. In an adopted project, the role that owns its tables. */
+export function sqlAccount(project: Project) {
+  if (project.management !== "adopted") return ownerAccount(project);
+  return project.db_owner_role ? { role: project.db_owner_role } : undefined;
 }
 
 interface AuthRow extends Project, SmtpConfig {
@@ -73,12 +92,15 @@ interface AuthRow extends Project, SmtpConfig {
   readonly auth_jwt_expiry: number;
   readonly auth_redirect_urls: string[] | null;
   readonly auth_providers: AuthProviders | null;
+  readonly auth_sms_hook: SmsHook | null;
 }
 
 /** Everything the services need, from the database. Project SMTP settings win over the defaults. */
 export async function loadServiceConfig(id: string): Promise<ServiceConfig> {
   const row = await queryOne<AuthRow>("SELECT * FROM projects WHERE id = $1", [id]);
   if (!row) throw new ProjectError("Project not found", 404);
+  requireManaged(row);
+  const passwords = projectPasswords(row);
   // A project with its own server never mixes in the default server's login.
   const smtp = row.smtp_host ? row : await getGlobalSmtpConfig();
   const templates = await query<{ template_type: string; subject: string }>(
@@ -89,10 +111,14 @@ export async function loadServiceConfig(id: string): Promise<ServiceConfig> {
     id: row.id,
     name: row.name,
     dbName: row.database_name,
-    passwords: projectPasswords(row),
+    passwords: passwords && { ...passwords, storage: row.db_storage_password },
     jwtSecret: row.jwt_secret,
-    gotruePort: row.gotrue_port,
-    postgrestPort: row.postgrest_port,
+    anonKey: row.anon_key,
+    serviceRoleKey: row.service_role_key,
+    gotruePort: row.gotrue_port!,
+    postgrestPort: row.postgrest_port!,
+    gatewayPort: row.gateway_port,
+    publicUrl: row.public_url,
     gotrueUrl: row.gotrue_url ?? `http://localhost:${row.gotrue_port}`,
     siteUrl: row.site_url,
     enableSignup: row.auth_enable_signup,
@@ -100,6 +126,7 @@ export async function loadServiceConfig(id: string): Promise<ServiceConfig> {
     jwtExpiry: row.auth_jwt_expiry,
     redirectUrls: row.auth_redirect_urls ?? [],
     providers: row.auth_providers ?? {},
+    smsHook: row.auth_sms_hook,
     smtp,
     templateSubjects: Object.fromEntries(
       templates.rows.map((t) => [t.template_type, t.subject]),
@@ -123,19 +150,40 @@ export interface NewProject {
   readonly gotrueUrl: string | null;
   readonly postgrestUrl: string | null;
   readonly siteUrl: string | null;
+  readonly services?: NewServices;
+}
+
+export interface NewServices {
+  readonly storage: boolean;
+  readonly gateway: boolean;
+  readonly publicUrl: string | null;
+}
+
+/** Storage and a public address both need the gateway. */
+export function readServices(body: AddServicesRequest): NewServices {
+  for (const key of ["storage", "gateway"] as const) {
+    if (body[key] !== undefined && typeof body[key] !== "boolean") {
+      throw new ProjectError(`${key} must be true or false`, 400);
+    }
+  }
+  const publicUrl = cleanUrl(body.publicUrl, "Public address");
+  if (publicUrl) checkPublicUrl(publicUrl);
+  const storage = body.storage === true;
+  return { storage, publicUrl, gateway: storage || body.gateway === true || publicUrl !== null };
 }
 
 /**
  * GoTrue creates its tables when it starts. Without them nobody can sign in, and
  * the app cannot refer to users yet.
  */
-async function waitForAuthTables(dbName: string): Promise<void> {
+async function waitForTable(dbName: string, table: string, service: string): Promise<void> {
   const interval = Number(process.env.LITEBASE_START_CHECK_MS ?? 1000);
-  const pool = createProjectPool(dbName);
+  const pool = createLocalPool(dbName);
   try {
     for (let i = 0; i < 30; i++) {
       const found = await pool.query<{ ready: boolean }>(
-        "SELECT to_regclass('auth.users') IS NOT NULL AS ready",
+        "SELECT to_regclass($1) IS NOT NULL AS ready",
+        [table],
       );
       if (found.rows[0]?.ready) return;
       await new Promise((resolve) => setTimeout(resolve, interval));
@@ -143,10 +191,18 @@ async function waitForAuthTables(dbName: string): Promise<void> {
   } finally {
     await pool.end();
   }
-  throw new Error("GoTrue did not create its tables. Check its container logs.");
+  throw new Error(`${service} did not create its tables. Check its container logs.`);
 }
 
+export type UsedName = Pick<Project, "name" | "gotrue_port" | "postgrest_port" | "gateway_port">;
+
+const NO_SERVICES: NewServices = { storage: false, gateway: false, publicUrl: null };
+
 export async function createProject(input: NewProject): Promise<Project> {
+  const services = input.services ?? NO_SERVICES;
+  if (services.gateway && (input.gotrueUrl || input.postgrestUrl)) {
+    throw new ProjectError("With a gateway, set only the public address", 400);
+  }
   checkServiceSettings();
   const dbName = `litebase_${input.name.replace(/-/g, "_")}`;
   const passwords = newPasswords();
@@ -156,8 +212,8 @@ export async function createProject(input: NewProject): Promise<Project> {
   // Reserve the name and ports first. The lock lets one request choose at a time.
   const project = await withTransaction(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('litebase.projects'))");
-    const used = await client.query<{ name: string; gotrue_port: number; postgrest_port: number }>(
-      "SELECT name, gotrue_port, postgrest_port FROM projects",
+    const used = await client.query<UsedName>(
+      "SELECT name, gotrue_port, postgrest_port, gateway_port FROM projects",
     );
     if (used.rows.some((p) => p.name === input.name)) {
       throw new ProjectError("A project with this name already exists", 409);
@@ -171,31 +227,38 @@ export async function createProject(input: NewProject): Promise<Project> {
       );
     }
     const ports = nextFreePorts(used.rows);
+    const gateway = services.gateway ? gatewayColumns(nextFreeGatewayPort(used.rows), services.publicUrl) : null;
     const result = await client.query<Project>(
       `INSERT INTO projects (
          name, display_name, database_name, jwt_secret, anon_key, service_role_key,
          gotrue_port, postgrest_port, gotrue_url, postgrest_url, site_url,
          db_owner_password, db_auth_password, db_rest_password,
-         auth_autoconfirm, status
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,false,'creating')
+         gateway_port, public_url, db_storage_password, auth_autoconfirm, status
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,'creating')
        RETURNING *`,
       [
         input.name, input.displayName, dbName, jwtSecret, anonKey, serviceRoleKey,
-        ports.gotruePort, ports.postgrestPort, input.gotrueUrl, input.postgrestUrl, input.siteUrl,
+        ports.gotruePort, ports.postgrestPort, gateway?.gotrueUrl ?? input.gotrueUrl,
+        gateway?.postgrestUrl ?? input.postgrestUrl, input.siteUrl,
         passwords.owner, passwords.auth, passwords.rest,
+        gateway?.port ?? null, gateway?.publicUrl ?? null, services.storage ? newSecret() : null,
       ],
     );
     return result.rows[0]!;
   });
 
   try {
-    await createProjectDatabase(metaPool, createProjectPool, project.name, dbName, passwords);
-    const ids = await createProjectContainers(await loadServiceConfig(project.id));
-    await waitForAuthTables(dbName);
+    await createProjectDatabase(metaPool, createLocalPool, project.name, dbName, passwords);
+    const config = await loadServiceConfig(project.id);
+    const ids = await createProjectContainers(config);
+    await waitForTable(dbName, "auth.users", "GoTrue");
+    const storageId = services.storage ? await startStorage(config) : null;
+    const gatewayId = services.gateway ? await createGatewayContainer(config) : null;
     const active = await queryOne<Project>(
       `UPDATE projects SET status = 'active', gotrue_container_id = $2,
-         postgrest_container_id = $3, updated_at = now() WHERE id = $1 RETURNING *`,
-      [project.id, ids.gotrueContainerId, ids.postgrestContainerId],
+         postgrest_container_id = $3, storage_container_id = $4, gateway_container_id = $5,
+         updated_at = now() WHERE id = $1 RETURNING *`,
+      [project.id, ids.gotrueContainerId, ids.postgrestContainerId, storageId, gatewayId],
     );
     return active!;
   } catch (error) {
@@ -218,6 +281,18 @@ export async function createProject(input: NewProject): Promise<Project> {
   }
 }
 
+export function gatewayColumns(port: number, publicUrl: string | null) {
+  const base = publicUrl ?? `http://localhost:${port}`;
+  return { port, publicUrl, gotrueUrl: `${base}/auth/v1`, postgrestUrl: `${base}/rest/v1` };
+}
+
+export async function startStorage(config: ServiceConfig): Promise<string> {
+  await createStorageAccount(metaPool, createLocalPool, config.name, config.dbName, config.passwords!.storage!);
+  const id = await createStorageContainer(config);
+  await waitForTable(config.dbName, "storage.objects", "The storage service");
+  return id;
+}
+
 async function removeResources(project: Project): Promise<void> {
   await removeProjectContainers(project.name);
   await dropProjectDatabase(metaPool, project.name, project.database_name);
@@ -225,6 +300,7 @@ async function removeResources(project: Project): Promise<void> {
 
 /** On failure the project stays listed as "error", so deleting can be tried again. */
 export async function deleteProject(project: Project): Promise<void> {
+  requireManaged(project);
   await query("UPDATE projects SET status = 'deleting', updated_at = now() WHERE id = $1", [project.id]);
   try {
     await removeResources(project);
@@ -239,19 +315,32 @@ export async function deleteProject(project: Project): Promise<void> {
   }
 }
 
+/** Throws unless every service is really stopped. */
+export async function pauseProject(project: Project): Promise<Project> {
+  requireManaged(project);
+  if (project.status !== "active") throw new ProjectError("Only an active project can be paused", 409);
+  await stopProjectContainers(project.name);
+  return (await queryOne<Project>(
+    "UPDATE projects SET status = 'paused', updated_at = now() WHERE id = $1 RETURNING *",
+    [project.id],
+  ))!;
+}
+
 export async function resumeProject(project: Project): Promise<Project> {
+  requireManaged(project);
   if (project.status !== "paused") {
     throw new ProjectError("Only a paused project can be resumed", 409);
   }
+  const optional = [project.storage_container_id, project.gateway_container_id].filter((cid) => cid !== null);
   const statuses = await Promise.all(
-    [project.gotrue_container_id, project.postgrest_container_id].map((cid) =>
+    [project.gotrue_container_id, project.postgrest_container_id, ...optional].map((cid) =>
       cid ? getContainerStatus(cid) : "not_found",
     ),
   );
   if (statuses.includes("not_found")) {
     throw new ProjectError("A service container is missing. It was not recreated automatically.", 409);
   }
-  await startProjectContainers(project.name);
+  await startProjectContainers(project);
   return (await queryOne<Project>(
     "UPDATE projects SET status = 'active', updated_at = now() WHERE id = $1 RETURNING *",
     [project.id],

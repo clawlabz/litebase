@@ -1,23 +1,9 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
 import { safeIdentifier, isSafeIdentifier } from "@/lib/sql-utils";
+import { getProjectDb } from "@/lib/project-db";
 import type { ApiResponse, TableInfo, CreateTableRequest } from "@/lib/types";
-
-// ---------------------------------------------------------------------------
-// Helper: resolve project database_name
-// ---------------------------------------------------------------------------
-
-async function getDbName(projectId: string): Promise<string> {
-  const project = await queryOne<{ database_name: string }>(
-    "SELECT database_name FROM projects WHERE id = $1",
-    [projectId],
-  );
-  if (!project) {
-    throw new Error("Project not found");
-  }
-  return project.database_name;
-}
 
 // ---------------------------------------------------------------------------
 // GET /api/studio/projects/[id]/tables — list all tables
@@ -29,7 +15,7 @@ async function handleGET(
 ) {
   try {
     const { id } = await params;
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
 
     const result = await queryProjectDb<{
       table_name: string;
@@ -38,7 +24,7 @@ async function handleGET(
       size_bytes: string;
       size_pretty: string;
     }>(
-      dbName,
+      project,
       `SELECT
         t.table_name,
         t.table_schema,
@@ -84,7 +70,7 @@ async function handlePOST(
 ) {
   try {
     const { id } = await params;
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
     const body = (await request.json()) as CreateTableRequest;
 
     // Validate table name
@@ -129,7 +115,7 @@ async function handlePOST(
     });
 
     const sql = `CREATE TABLE ${tableName} (\n  ${columnDefs.join(",\n  ")}\n)`;
-    await queryProjectDb(dbName, sql);
+    await queryProjectDb(project, sql);
 
     return NextResponse.json(
       { success: true, data: { name: body.name } } satisfies ApiResponse<{ name: string }>,

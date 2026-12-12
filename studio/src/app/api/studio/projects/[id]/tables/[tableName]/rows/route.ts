@@ -1,23 +1,13 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
 import { isSafeIdentifier, safeIdentifier } from "@/lib/sql-utils";
+import { getProjectDb } from "@/lib/project-db";
 import type { ApiResponse, PaginatedRows } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
 // Helper
 // ---------------------------------------------------------------------------
-
-async function getDbName(projectId: string): Promise<string> {
-  const project = await queryOne<{ database_name: string }>(
-    "SELECT database_name FROM projects WHERE id = $1",
-    [projectId],
-  );
-  if (!project) {
-    throw new Error("Project not found");
-  }
-  return project.database_name;
-}
 
 // ---------------------------------------------------------------------------
 // GET /api/studio/projects/[id]/tables/[tableName]/rows
@@ -37,7 +27,7 @@ async function handleGET(
       );
     }
 
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
 
     const url = new URL(request.url);
     const page = Math.max(1, parseInt(url.searchParams.get("page") ?? "1", 10));
@@ -55,7 +45,7 @@ async function handleGET(
     }
 
     const result = await queryProjectDb<Record<string, unknown> & { _total_count: string }>(
-      dbName,
+      project,
       `SELECT *, COUNT(*) OVER() AS _total_count
        FROM ${safeTable}
        ${orderBy}
@@ -112,7 +102,7 @@ async function handlePOST(
       );
     }
 
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
     const body = (await request.json()) as { data: Record<string, unknown> };
 
     if (!body.data || typeof body.data !== "object") {
@@ -127,7 +117,7 @@ async function handlePOST(
     if (entries.length === 0) {
       // Insert with defaults only
       const result = await queryProjectDb(
-        dbName,
+        project,
         `INSERT INTO ${safeIdentifier(tableName)} DEFAULT VALUES RETURNING *`,
       );
       return NextResponse.json(
@@ -141,7 +131,7 @@ async function handlePOST(
     const values = entries.map(([, val]) => val);
 
     const result = await queryProjectDb(
-      dbName,
+      project,
       `INSERT INTO ${safeIdentifier(tableName)} (${columns}) VALUES (${placeholders}) RETURNING *`,
       values,
     );
@@ -179,7 +169,7 @@ async function handlePATCH(
       );
     }
 
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
     const body = (await request.json()) as {
       primaryKey: { column: string; value: unknown };
       data: Record<string, unknown>;
@@ -213,7 +203,7 @@ async function handlePATCH(
     const pkParam = `$${values.length}`;
 
     const result = await queryProjectDb(
-      dbName,
+      project,
       `UPDATE ${safeIdentifier(tableName)}
        SET ${setClauses.join(", ")}
        WHERE ${safeIdentifier(body.primaryKey.column)} = ${pkParam}
@@ -260,7 +250,7 @@ async function handleDELETE(
       );
     }
 
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
     const body = (await request.json()) as {
       primaryKey: ReadonlyArray<{ column: string; value: unknown }>;
     };
@@ -285,7 +275,7 @@ async function handleDELETE(
     const placeholders = values.map((_, i) => `$${i + 1}`).join(", ");
 
     const result = await queryProjectDb(
-      dbName,
+      project,
       `DELETE FROM ${safeIdentifier(tableName)}
        WHERE ${safeIdentifier(pkColumn)} IN (${placeholders})`,
       values,

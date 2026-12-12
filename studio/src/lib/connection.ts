@@ -1,8 +1,12 @@
 import { ownerAccount } from "@/lib/projects";
 import type { Project } from "@/lib/types";
 
-/** The app's database address. Older projects still use the shared account. */
+/**
+ * The app's database address. Older projects still use the shared account. Empty
+ * for adopted projects: only Studio is on that private network.
+ */
 export function databaseUrl(project: Project): string {
+  if (project.management === "adopted") return "";
   const account = ownerAccount(project);
   const user = account?.user ?? process.env.PG_USER ?? "postgres";
   const password = account?.password ?? process.env.PG_PASSWORD ?? "postgres";

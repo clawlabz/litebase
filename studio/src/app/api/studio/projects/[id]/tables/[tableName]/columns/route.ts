@@ -1,23 +1,14 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
 import { isSafeIdentifier, safeIdentifier } from "@/lib/sql-utils";
+import { getProjectDb } from "@/lib/project-db";
+import { ProjectError, requireManaged } from "@/lib/projects";
 import type { ApiResponse } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
 // Helper
 // ---------------------------------------------------------------------------
-
-async function getDbName(projectId: string): Promise<string> {
-  const project = await queryOne<{ database_name: string }>(
-    "SELECT database_name FROM projects WHERE id = $1",
-    [projectId],
-  );
-  if (!project) {
-    throw new Error("Project not found");
-  }
-  return project.database_name;
-}
 
 // ---------------------------------------------------------------------------
 // POST /api/studio/projects/[id]/tables/[tableName]/columns — add column
@@ -37,7 +28,7 @@ async function handlePOST(
       );
     }
 
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
     const body = (await request.json()) as {
       name: string;
       type: string;
@@ -72,7 +63,7 @@ async function handlePOST(
       parts.push(`DEFAULT ${body.defaultValue}`);
     }
 
-    await queryProjectDb(dbName, parts.join(" "));
+    await queryProjectDb(project, parts.join(" "));
 
     return NextResponse.json(
       { success: true } satisfies ApiResponse,
@@ -81,7 +72,7 @@ async function handlePOST(
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : "Failed to add column";
-    const status = message === "Project not found" ? 404 : 500;
+    const status = error instanceof ProjectError ? error.status : message === "Project not found" ? 404 : 500;
     return NextResponse.json(
       { success: false, error: message } satisfies ApiResponse,
       { status },
@@ -117,10 +108,11 @@ async function handleDELETE(
       );
     }
 
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
+    requireManaged(project);
 
     await queryProjectDb(
-      dbName,
+      project,
       `ALTER TABLE ${safeIdentifier(tableName)} DROP COLUMN ${safeIdentifier(columnName)}`,
     );
 
@@ -130,7 +122,7 @@ async function handleDELETE(
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : "Failed to drop column";
-    const status = message === "Project not found" ? 404 : 500;
+    const status = error instanceof ProjectError ? error.status : message === "Project not found" ? 404 : 500;
     return NextResponse.json(
       { success: false, error: message } satisfies ApiResponse,
       { status },

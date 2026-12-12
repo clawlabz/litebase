@@ -1,7 +1,8 @@
-// Creates and removes a project's database and its three accounts:
+// Creates and removes a project's database and its accounts:
 //   owner  the app's own connection, and the Studio SQL editor
 //   auth   GoTrue; owns the auth schema
 //   rest   PostgREST; can only switch to anon, authenticated or service_role
+//   storage  only with file storage: storage-api; owns the storage schema
 // None of them can create roles or databases, or connect to another project.
 import crypto from "node:crypto";
 import { Client, type Pool } from "pg";
@@ -18,12 +19,13 @@ const ident = (s: string) => Client.prototype.escapeIdentifier(s);
 
 export function projectRoles(name: string) {
   const base = `lb_${name.replace(/-/g, "_")}`;
-  return { owner: `${base}_owner`, auth: `${base}_auth`, rest: `${base}_rest` } as const;
+  return { owner: `${base}_owner`, auth: `${base}_auth`, rest: `${base}_rest`, storage: `${base}_storage` } as const;
 }
 
+export const newSecret = () => crypto.randomBytes(24).toString("hex");
+
 export function newPasswords(): DbPasswords {
-  const secret = () => crypto.randomBytes(24).toString("hex");
-  return { owner: secret(), auth: secret(), rest: secret() };
+  return { owner: newSecret(), auth: newSecret(), rest: newSecret() };
 }
 
 /** PostgreSQL stores this instead of the password, so server logs never contain it. */
@@ -133,6 +135,59 @@ const RELOAD_API_SQL = `
     EXECUTE FUNCTION litebase_internal.reload_api_on_drop();
 `;
 
+/** The account storage-api uses. It creates and upgrades its own tables. */
+export async function createStorageAccount(
+  admin: Pool,
+  connect: (dbName: string) => Pool,
+  name: string,
+  dbName: string,
+  password: string,
+): Promise<void> {
+  const version = await admin.query<{ n: number }>("SELECT current_setting('server_version_num')::int AS n");
+  if ((version.rows[0]?.n ?? 0) < 160000) throw new Error("File storage needs PostgreSQL 16 or newer");
+  const roles = projectRoles(name);
+  const storage = ident(roles.storage);
+  await admin.query(
+    `CREATE ROLE ${storage} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+      PASSWORD ${literal(scramVerifier(password))}`,
+  );
+  await admin.query(`GRANT ${storage} TO CURRENT_USER`);
+  // It answers each request as the caller, so policies on files apply.
+  await admin.query(`GRANT anon, authenticated, service_role TO ${storage}`);
+  // The app may write policies for files. SET FALSE: it still cannot become
+  // service_role through this account.
+  await admin.query(`GRANT ${storage} TO ${ident(roles.owner)} WITH INHERIT TRUE, SET FALSE`);
+  // storage-api runs "CREATE SCHEMA IF NOT EXISTS", which needs CREATE.
+  await admin.query(`GRANT CONNECT, CREATE ON DATABASE ${ident(dbName)} TO ${storage}`);
+  await admin.query(`ALTER ROLE ${storage} IN DATABASE ${ident(dbName)} SET search_path = storage`);
+  const pool = connect(dbName);
+  try {
+    await pool.query(`CREATE SCHEMA storage AUTHORIZATION ${storage}`);
+    await pool.query(`GRANT USAGE ON SCHEMA storage TO anon, authenticated, service_role, ${ident(roles.owner)}`);
+  } finally {
+    await pool.end();
+  }
+}
+
+/** Undoes createStorageAccount. Only for a project whose storage never worked. */
+export async function dropStorageAccount(
+  admin: Pool,
+  connect: (dbName: string) => Pool,
+  name: string,
+  dbName: string,
+): Promise<void> {
+  const storage = ident(projectRoles(name).storage);
+  const exists = await admin.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [projectRoles(name).storage]);
+  if (exists.rowCount === 0) return;
+  const pool = connect(dbName);
+  try {
+    await pool.query(`DROP OWNED BY ${storage} CASCADE`);
+  } finally {
+    await pool.end();
+  }
+  await admin.query(`DROP ROLE ${storage}`);
+}
+
 function projectGrantsSql(roles: ReturnType<typeof projectRoles>): string {
   const owner = ident(roles.owner);
   const auth = ident(roles.auth);
@@ -168,7 +223,7 @@ export async function dropProjectDatabase(
 ): Promise<void> {
   await admin.query(`DROP DATABASE IF EXISTS ${ident(dbName)} WITH (FORCE)`);
   const roles = projectRoles(name);
-  for (const role of [roles.rest, roles.auth, roles.owner]) {
+  for (const role of [roles.storage, roles.rest, roles.auth, roles.owner]) {
     await admin.query(`DROP ROLE IF EXISTS ${ident(role)}`);
   }
 }

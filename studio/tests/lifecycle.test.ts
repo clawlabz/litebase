@@ -24,18 +24,20 @@ const docker = vi.hoisted(() => ({
   nextId: 1,
   pulled: [] as string[],
   networks: ["litebase"],
+  volumes: new Set<string>(),
   // Return true to make a container stop right after it starts.
   crashes: (_spec: unknown): boolean => false,
   failRemove: false,
-  // What GoTrue does when it starts. Replaced below.
+  // What GoTrue and storage-api do when they start. Replaced below.
   migrate: async (_env: string[]): Promise<void> => {},
+  migrateStorage: async (_env: string[]): Promise<void> => {},
 }));
 const containers = docker.containers as Map<string, FakeContainer>;
 
 vi.mock("dockerode", () => {
   const missing = () => Object.assign(new Error("no such container"), { statusCode: 404 });
   const find = (ref: string) => {
-    const c = containers.get(ref) ?? [...containers.values()].find((x) => x.name === ref);
+    const c = containers.get(ref) ?? [...containers.values()].find((x) => x.name === ref || x.id === ref);
     if (!c) throw missing();
     return c;
   };
@@ -44,7 +46,7 @@ vi.mock("dockerode", () => {
     async inspect() {
       const c = find(ref);
       return {
-        Id: c.id, State: { Running: c.running }, RestartCount: c.restarts, Config: c.spec,
+        Id: c.id, Name: `/${c.name}`, State: { Running: c.running }, RestartCount: c.restarts, Config: c.spec,
         HostConfig: c.spec.HostConfig, NetworkSettings: { Networks: c.networks },
       };
     },
@@ -53,6 +55,7 @@ vi.mock("dockerode", () => {
       if (c.running) throw Object.assign(new Error("already started"), { statusCode: 304 });
       c.running = !docker.crashes(c.spec);
       if (c.running && c.spec.Image.startsWith("supabase/gotrue")) await docker.migrate(c.spec.Env);
+      if (c.running && c.spec.Image.startsWith("supabase/storage-api")) await docker.migrateStorage(c.spec.Env);
     },
     async stop() {
       const c = find(ref);
@@ -75,8 +78,24 @@ vi.mock("dockerode", () => {
       async pull(image: string) { docker.pulled.push(image); return {}; }
       async listNetworks() { return docker.networks.map((Name) => ({ Name })); }
       async createNetwork({ Name }: { Name: string }) { docker.networks.push(Name); }
+      getVolume(name: string) {
+        const need = () => { if (!docker.volumes.has(name)) throw missing(); };
+        return {
+          inspect: async () => { need(); return {}; },
+          remove: async () => { need(); docker.volumes.delete(name); },
+        };
+      }
       getNetwork(network: string) {
         return {
+          inspect: async () => {
+            if (!docker.networks.includes(network)) throw missing();
+            return {
+              Internal: true,
+              Containers: Object.fromEntries([...containers.values()].filter((c) => network in c.networks).map((c) => [c.id, {}])),
+            };
+          },
+          disconnect: async (o: { Container: string }) => { delete find(o.Container).networks[network]; },
+          remove: async () => { docker.networks = docker.networks.filter((n) => n !== network); },
           connect: async (o: { Container: string; EndpointConfig?: { Aliases?: string[] } }) => {
             find(o.Container).networks[network] = { Aliases: o.EndpointConfig?.Aliases };
           },
@@ -88,6 +107,7 @@ vi.mock("dockerode", () => {
         }
         const id = `id-${docker.nextId++}`;
         const main = String(spec.HostConfig.NetworkMode);
+        for (const bind of (spec.HostConfig.Binds as string[] | undefined) ?? []) docker.volumes.add(bind.split(":")[0]!);
         containers.set(id, { id, name, spec: spec as FakeContainer["spec"], running: false, restarts: 0, networks: { [main]: {} } });
         return handle(id);
       }
@@ -118,6 +138,15 @@ const gotrueMigrations = async (env: string[]) => {
     GRANT SELECT ON auth.users TO postgres WITH GRANT OPTION;
     CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
       $$ SELECT (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid $$`);
+};
+/** Like storage-api: creates its tables as its own account. */
+const storageMigrations = async (env: string[]) => {
+  const url = new URL(env.find((l) => l.startsWith("DATABASE_URL="))!.slice("DATABASE_URL=".length));
+  await once(url.pathname.slice(1), { user: url.username, password: decodeURIComponent(url.password) }, `
+    CREATE SCHEMA IF NOT EXISTS storage;
+    CREATE TABLE IF NOT EXISTS storage.objects (id uuid PRIMARY KEY, owner uuid);
+    ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+    GRANT ALL ON storage.objects TO anon, authenticated, service_role`);
 };
 const named = (name: string) => [...containers.values()].find((c) => c.name === name);
 const envOf = (name: string) =>
@@ -158,6 +187,8 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
     await setup.query(read("init-db.sql"));
     await setup.query(read("migrations/001_project_isolation.sql"));
     await setup.query(read("migrations/001_project_isolation.sql")); // safe to repeat
+    await setup.query(read("migrations/002_services_and_adoption.sql"));
+    await setup.query(read("migrations/002_services_and_adoption.sql"));
     await setup.query(read("close-meta.sql"));
     await setup.end();
 
@@ -176,6 +207,7 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
     docker.crashes = () => false;
     docker.failRemove = false;
     docker.migrate = gotrueMigrations;
+    docker.migrateStorage = storageMigrations;
   });
 
   afterAll(async () => {
@@ -238,8 +270,8 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
 
     // Studio can still manage users and the app's tables.
     const { queryProjectDb } = await import("@/lib/db");
-    expect((await queryProjectDb(a.database_name, "SELECT email FROM auth.users")).rows).toEqual([{ email: "a@example.com" }]);
-    expect((await queryProjectDb(a.database_name, "SELECT * FROM public.notes")).rowCount).toBe(1);
+    expect((await queryProjectDb(a, "SELECT email FROM auth.users")).rows).toEqual([{ email: "a@example.com" }]);
+    expect((await queryProjectDb(a, "SELECT * FROM public.notes")).rowCount).toBe(1);
   });
 
   test("services use their own accounts, stay private, and require email verification", async () => {
@@ -526,10 +558,325 @@ describe.skipIf(!port).each(Object.entries(ADMINS))("as a %s", (_label, admin) =
     expect((await row("iso-b")).status).toBe("paused");
   });
 
+  const allServices = { storage: true, gateway: true, publicUrl: "https://db.example.com" };
+  const withServices = (name: string, services = allServices) =>
+    ({ ...input(name), gotrueUrl: null, services });
+
+  test("storage and a gateway are created with the project, and nothing else changes without them", async () => {
+    for (const service of ["storage", "gateway"]) expect(named(`litebase-${service}-iso-b`)).toBeUndefined();
+    expect(envOf("litebase-gotrue-iso-b")).not.toHaveProperty("GOTRUE_RATE_LIMIT_HEADER");
+
+    vi.stubEnv("LITEBASE_PROXY_NETWORK", "coolify");
+    const project = await projects.createProject(withServices("full"));
+    vi.unstubAllEnvs();
+    expect(project).toMatchObject({
+      status: "active", public_url: "https://db.example.com",
+      gotrue_url: "https://db.example.com/auth/v1", postgrest_url: "https://db.example.com/rest/v1",
+    });
+    expect(envOf("litebase-gotrue-full")).toMatchObject({
+      API_EXTERNAL_URL: "https://db.example.com/auth/v1", GOTRUE_RATE_LIMIT_HEADER: "X-Client-Address",
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: "/auth/v1/verify",
+    });
+
+    // Only the gateway is on the proxy's network, and only it has a port.
+    const gateway = named("litebase-gateway-full")!;
+    expect(gateway.networks).toHaveProperty("coolify");
+    expect(gateway.spec.Labels).toMatchObject({ "traefik.http.routers.litebase-full.rule": "Host(`db.example.com`)" });
+    expect(gateway.spec.HostConfig.PortBindings).toEqual({ "8000/tcp": [{ HostIp: "127.0.0.1", HostPort: String(project.gateway_port) }] });
+    const storage = named("litebase-storage-full")!;
+    expect(storage.networks).not.toHaveProperty("coolify");
+    expect(storage.spec.HostConfig).not.toHaveProperty("PortBindings");
+    for (const c of [gateway, storage]) expect(c.spec.Env.join("\n")).not.toContain(admin.password);
+    for (const secret of [project.jwt_secret, project.anon_key, project.service_role_key]) {
+      expect(gateway.spec.Env.join("\n")).not.toContain(secret);
+    }
+
+    // The storage account reaches its own files table and this database only.
+    const files = { user: "lb_full_storage", password: project.db_storage_password! };
+    const owner = projects.ownerAccount(project)!;
+    for (const other of [(await row("iso-b")).database_name, META]) {
+      await expect(once(other, files, "SELECT 1")).rejects.toThrow(/permission denied for database/);
+    }
+    await expect(once(project.database_name, files, "SELECT * FROM auth.users")).rejects.toThrow(/permission denied/);
+    // The app can protect files with policies, but still cannot skip them.
+    await once(project.database_name, owner, `
+      CREATE POLICY mine ON storage.objects FOR SELECT TO authenticated USING (owner = auth.uid())`);
+    await expect(once(project.database_name, owner, "SET ROLE service_role")).rejects.toThrow(/permission denied/);
+    await expect(once(project.database_name, owner, "SET ROLE lb_full_storage")).rejects.toThrow(/permission denied/);
+
+    await projects.pauseProject(project);
+    expect(gateway.running || storage.running).toBe(false);
+    await projects.resumeProject(await row("full"));
+    expect(gateway.running && storage.running).toBe(true);
+
+    await projects.deleteProject(await row("full"));
+    expect(await leftovers("full")).toBe(0);
+    expect([...containers.values()].filter((c) => c.name.endsWith("-full"))).toEqual([]);
+    expect(docker.volumes.size).toBe(0);
+  });
+
+  test("services can be added to a running project, and a failure changes nothing", async () => {
+    const { addServices } = await import("@/lib/add-services");
+    const project = await projects.createProject(input("later"));
+    const restId = named("litebase-postgrest-later")!.id;
+    const gotrueId = named("litebase-gotrue-later")!.id;
+
+    for (const broken of ["storage-api", "nginx", "gotrue"]) {
+      // GoTrue only fails with the new settings, so the old one can come back.
+      docker.crashes = (spec) => {
+        const { Image, Env } = spec as { Image: string; Env: string[] };
+        return Image.includes(broken) && (broken !== "gotrue" || Env.includes("API_EXTERNAL_URL=https://db.example.com/auth/v1"));
+      };
+      await expect(addServices(project, allServices), broken).rejects.toThrow(/was undone/);
+      const { updated_at: _now, ...after } = await row("later");
+      const { updated_at: _then, ...before } = project;
+      expect(after, broken).toEqual(before);
+      expect(await leftovers("later"), broken).toBe(4);
+      expect(docker.volumes.size, broken).toBe(0);
+      expect([...containers.values()].filter((c) => c.name.endsWith("-later")).map((c) => [c.id, c.running]), broken)
+        .toEqual(expect.arrayContaining([[gotrueId, true], [restId, true]]));
+      expect([...containers.values()].filter((c) => c.name.includes("-later")), broken).toHaveLength(2);
+    }
+    docker.crashes = () => false;
+
+    const updated = await addServices(project, allServices);
+    expect(updated.storage_container_id && updated.gateway_container_id).toBeTruthy();
+    expect(named("litebase-postgrest-later")!.id).toBe(restId);
+    expect(envOf("litebase-gotrue-later").API_EXTERNAL_URL).toBe("https://db.example.com/auth/v1");
+
+    // A new address replaces the gateway and keeps the files and their account.
+    const storageId = updated.storage_container_id;
+    const moved = await addServices(updated, { ...allServices, publicUrl: "https://new.example.com" });
+    expect(moved).toMatchObject({ public_url: "https://new.example.com", storage_container_id: storageId, gateway_port: updated.gateway_port });
+    expect((await addServices(moved, { ...allServices, publicUrl: null })).gateway_container_id)
+      .toBe(moved.gateway_container_id);
+
+    // Storage that this request did not create is never removed.
+    const other = await projects.createProject(input("kept"));
+    docker.volumes.add("litebase-storage-kept");
+    await expect(addServices(other, allServices)).rejects.toThrow(/already exists in part/);
+    expect(docker.volumes.has("litebase-storage-kept")).toBe(true);
+    docker.volumes.delete("litebase-storage-kept");
+
+    expect(() => projects.readServices({ publicUrl: "https://db.example.com/path" })).toThrow(/must look like/);
+    expect(() => projects.readServices({ publicUrl: "http://db.example.com" })).toThrow(/must look like/);
+    expect(projects.readServices({ storage: true })).toEqual({ storage: true, gateway: true, publicUrl: null });
+  });
+
+  test("the Send SMS hook reaches GoTrue, and a wrong one is refused", async () => {
+    const { readAuthChanges } = await import("@/lib/auth-input");
+    const id = (await row("iso-b")).id as string;
+    const secret = `v1,whsec_${Buffer.alloc(32, 7).toString("base64")}`;
+    const url = "https://app.example.com/sms";
+    const save = async (hook: Record<string, unknown>) => {
+      const saved = (await row("iso-b")).auth_sms_hook;
+      const changes = readAuthChanges({ auth_sms_hook: hook } as never, {}, saved);
+      await settings.saveAndApply(id,
+        async () => { await meta.query("UPDATE litebase.projects SET auth_sms_hook = $2 WHERE id = $1", [id, changes.get("auth_sms_hook")]); },
+        async () => {});
+    };
+    expect(envOf("litebase-gotrue-iso-b")).not.toHaveProperty("GOTRUE_HOOK_SEND_SMS_URI");
+    await save({ enabled: true, url, secret });
+    expect(envOf("litebase-gotrue-iso-b")).toMatchObject({
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "true", GOTRUE_HOOK_SEND_SMS_ENABLED: "true",
+      GOTRUE_HOOK_SEND_SMS_URI: url, GOTRUE_HOOK_SEND_SMS_SECRETS: secret,
+    });
+    await save({ enabled: false, url }); // keeps the saved secret
+    expect(envOf("litebase-gotrue-iso-b")).toMatchObject({ GOTRUE_HOOK_SEND_SMS_ENABLED: "false", GOTRUE_HOOK_SEND_SMS_SECRETS: secret });
+    for (const bad of [{ enabled: true, url }, { enabled: true, url: "http://a.example", secret }, { enabled: true, url, secret: "short" },
+      { enabled: true, url, secret: `${secret}\nX=1` }, { enabled: "yes", url, secret }]) {
+      expect(() => readAuthChanges({ auth_sms_hook: bad } as never, {}), JSON.stringify(bad)).toThrow();
+    }
+  });
+
   test("a project left half-created can be deleted", async () => {
     await meta.query(`INSERT INTO litebase.projects(name, display_name, database_name, jwt_secret, anon_key, service_role_key, status, gotrue_port, postgrest_port)
       VALUES('half-app','Half','litebase_half_app','x','x','x','creating',9998,3198)`);
     await projects.deleteProject(await row("half-app"));
     expect(await row("half-app")).toBeUndefined();
+  });
+});
+
+describe.skipIf(!port)("adopting a project that LiteBase did not create", () => {
+  const APP_DB = "adopt_app";
+  const secret = "s".repeat(40);
+  let adopt: typeof import("@/lib/adopt");
+  let projects: typeof import("@/lib/projects");
+  let meta: Pool;
+  let keys: { anonKey: string; serviceRoleKey: string };
+  let snapshot = "";
+  const stack = { database: "shop-db", auth: "shop-auth", rest: "shop-rest", storage: "shop-storage", gateway: "shop-gateway" };
+  const request = (extra: object = {}) => ({ name: "shop", displayName: "Shop", containers: stack, ...extra });
+  const row = async () => (await meta.query("SELECT * FROM litebase.projects WHERE name = 'shop'")).rows[0];
+  /** Everything about the adopted containers except the networks they are on. */
+  const state = () => JSON.stringify(Object.values(stack).map((name) => {
+    const { networks: _networks, ...rest } = named(name)!;
+    return rest;
+  }));
+  const run = (name: string, image: string, env: Record<string, string>) =>
+    containers.set(name, {
+      id: name.padEnd(64, "0"), name, running: true, restarts: 0, networks: { "shop-internal": { Aliases: [name] } },
+      spec: { Image: image, Env: Object.entries(env).map(([k, v]) => `${k}=${v}`), HostConfig: {} },
+    });
+
+  beforeAll(async () => {
+    await once("postgres", root, `CREATE DATABASE ${META}`);
+    await once("postgres", root, `CREATE DATABASE ${APP_DB}`);
+    await once(META, root, read("init-db.sql"));
+    await once(META, root, read("migrations/001_project_isolation.sql"));
+    await once(META, root, read("migrations/002_services_and_adoption.sql"));
+    await once("postgres", root, "DROP ROLE IF EXISTS shop_owner; CREATE ROLE shop_owner");
+    await once(APP_DB, root, `CREATE SCHEMA auth; CREATE TABLE auth.users (id uuid, email text);
+      INSERT INTO auth.users VALUES (gen_random_uuid(), 'a@example.com');
+      GRANT CREATE ON SCHEMA public TO shop_owner; SET ROLE shop_owner; CREATE TABLE public.orders (id int)`);
+    Object.assign(process.env, {
+      PG_HOST: "127.0.0.1", PG_PORT: String(port), PG_USER: root.user, PG_PASSWORD: root.password,
+      POSTGRES_DB: META, LITEBASE_STUDIO_CONTAINER: "studio",
+    });
+    vi.resetModules();
+    // The adopted database is on the test server, not on a Docker network.
+    vi.doMock("@/lib/db", async (original) => {
+      const db = await original<typeof import("@/lib/db")>();
+      return {
+        ...db,
+        createProjectPool: (p: import("@/lib/db").ProjectDb, account?: { role: string }) => {
+          expect(p.db_host).toBe("litebase-db-shop");
+          return new Pool({
+            host: "127.0.0.1", port, database: p.database_name, user: p.db_admin_user!, password: p.db_admin_password!,
+            ...(account ? { options: `-c role=${account.role}` } : {}),
+          });
+        },
+      };
+    });
+    adopt = await import("@/lib/adopt");
+    projects = await import("@/lib/projects");
+    meta = (await import("@/lib/db")).metaPool;
+    keys = (await import("@/lib/jwt")).generateProjectKeys(secret);
+  });
+
+  const startStack = () => {
+    const url = (host: string) => `postgres://x:y@${host}:5432/${APP_DB}`;
+    for (const name of Object.values(stack)) containers.delete(name);
+    run("studio", "litebase-studio:1", {});
+    run(stack.database, "postgres:17", { POSTGRES_USER: root.user, POSTGRES_PASSWORD: root.password });
+    run(stack.auth, "supabase/gotrue:v2", {
+      GOTRUE_DB_DATABASE_URL: url("shop-db"), GOTRUE_JWT_SECRET: secret, API_EXTERNAL_URL: "https://db.shop.example/auth/v1",
+      GOTRUE_DISABLE_SIGNUP: "true", GOTRUE_SMTP_PASS: "SECRET-smtp", GOTRUE_EXTERNAL_GOOGLE_ENABLED: "true", GOTRUE_EXTERNAL_GOOGLE_SECRET: "SECRET-google",
+    });
+    run(stack.rest, "postgrest/postgrest:v14", { PGRST_DB_URI: url("shop-db"), PGRST_JWT_SECRET: secret });
+    run(stack.storage, "supabase/storage-api:v1", {
+      DATABASE_URL: url("shop-db"), AUTH_JWT_SECRET: secret, ANON_KEY: keys.anonKey, SERVICE_KEY: keys.serviceRoleKey,
+    });
+    run(stack.gateway, "nginx:1", {});
+    snapshot = state();
+  };
+  beforeEach(startStack);
+
+  afterAll(async () => {
+    vi.doUnmock("@/lib/db");
+    containers.clear();
+    await meta.end();
+    for (const db of [META, APP_DB]) await once("postgres", root, `DROP DATABASE ${db} WITH (FORCE)`);
+    await once("postgres", root, "DROP ROLE shop_owner");
+  });
+
+  const setEnv = (name: string, key: string, value: string) => {
+    const spec = named(name)!.spec;
+    spec.Env = [...spec.Env.filter((l) => !l.startsWith(`${key}=`)), `${key}=${value}`];
+  };
+
+  test("a dry run reports what it found and changes nothing", async () => {
+    const before = JSON.stringify([...containers.values()]);
+    const report = await adopt.adoptProject(request({ dryRun: true }));
+    expect(report).toMatchObject({ public_url: "https://db.shop.example", database_name: APP_DB });
+    expect(JSON.stringify(report)).not.toMatch(new RegExp(`${secret}|${root.password}|${keys.anonKey}|SECRET`));
+    expect(JSON.stringify([...containers.values()])).toBe(before);
+    expect(docker.networks).not.toContain("litebase-admin-shop");
+    expect(await row()).toBeUndefined();
+  });
+
+  test("containers that do not belong together are refused", async () => {
+    const wrong: [string, () => void, RegExp][] = [
+      ["another stack's database", () => setEnv(stack.rest, "PGRST_DB_URI", `postgres://x:y@live-db:5432/${APP_DB}`), /another database server/],
+      ["another database name", () => setEnv(stack.storage, "DATABASE_URL", "postgres://x:y@shop-db:5432/other"), /different databases/],
+      ["another JWT secret", () => setEnv(stack.rest, "PGRST_JWT_SECRET", "other"), /different JWT secrets/],
+      ["keys that do not match", () => setEnv(stack.storage, "SERVICE_KEY", keys.anonKey), /keys are missing or do not match/],
+      ["a stopped container", () => { named(stack.gateway)!.running = false; }, /not running/],
+      ["a wrong database password", () => setEnv(stack.database, "POSTGRES_PASSWORD", "wrong"), /authentication failed/],
+    ];
+    for (const [label, change, message] of wrong) {
+      startStack();
+      change();
+      await expect(adopt.adoptProject(request()), label).rejects.toThrow(message);
+      expect(await row(), label).toBeUndefined();
+      expect(docker.networks, label).not.toContain("litebase-admin-shop");
+    }
+    await expect(adopt.adoptProject(request({ containers: { ...stack, auth: "nothing" } }))).rejects.toThrow(/no container named/);
+    await expect(adopt.adoptProject(request({ containers: { ...stack, auth: "shop/../x" } }))).rejects.toThrow(/Give the name/);
+  });
+
+  test("an adopted project works in Studio, keeps its containers, and cannot be changed by accident", async () => {
+    const report = await adopt.adoptProject(request());
+    expect(report).toMatchObject({ users: 1, tables: 1 });
+    const project = await row();
+    expect(project).toMatchObject({ management: "adopted", status: "active", db_owner_role: "shop_owner", gotrue_port: null, anon_key: keys.anonKey });
+
+    // Only the database and Studio share the private network.
+    const onNetwork = [...containers.values()].filter((c) => "litebase-admin-shop" in c.networks).map((c) => c.name).sort();
+    expect(onNetwork).toEqual(["shop-db", "studio"]);
+    expect(named("shop-db")!.networks["litebase-admin-shop"]).toEqual({ Aliases: ["litebase-db-shop"] });
+    await expect(adopt.adoptProject(request({ name: "again" }))).rejects.toThrow(/already belongs to the project shop/);
+
+    // The SQL editor acts as the app's role, so new tables get the right owner.
+    const { createProjectPool } = await import("@/lib/db");
+    const editor = createProjectPool(project, projects.sqlAccount(project));
+    expect((await editor.query("SELECT current_user::text AS me")).rows).toEqual([{ me: "shop_owner" }]);
+    await editor.end();
+
+    const { addServices } = await import("@/lib/add-services");
+    const { saveAndApply } = await import("@/lib/auth-settings");
+    const { setTemplate } = await import("@/lib/template-store");
+    const saved = vi.fn(async () => {});
+    for (const [label, change] of Object.entries({
+      delete: () => projects.deleteProject(project),
+      pause: () => projects.pauseProject(project),
+      resume: () => projects.resumeProject({ ...project, status: "paused" }),
+      services: () => addServices(project, { storage: true, gateway: true, publicUrl: null }),
+      settings: () => saveAndApply(project.id, saved, saved),
+      template: () => setTemplate(project.id, "magic_link", { subject: "x", html: "x" }),
+    })) await expect(change(), label).rejects.toThrow(/was adopted/);
+    expect(saved).not.toHaveBeenCalled();
+
+    // The database refuses too, which also stops an older Studio.
+    for (const sql of ["DELETE FROM litebase.projects", "UPDATE litebase.projects SET status = 'deleting'",
+      "UPDATE litebase.projects SET management = 'litebase'", "UPDATE litebase.projects SET jwt_secret = 'x', display_name = 'x'"]) {
+      await expect(meta.query(sql), sql).rejects.toThrow(/was adopted/);
+    }
+    await meta.query("UPDATE litebase.projects SET display_name = 'New name'");
+
+    // Real settings, no secrets.
+    const shown = await adopt.adoptedAuthSettings(project);
+    expect(shown).toMatchObject({ read_only: true, auth_enable_signup: false, auth_providers: { google: { enabled: true, has_secret: true } } });
+    expect(JSON.stringify(shown)).not.toContain("SECRET");
+    expect(state()).toBe(snapshot);
+  });
+
+  test("a replaced container is connected again", async () => {
+    const { connectAdoptedDatabase } = await import("@/lib/adopted-network");
+    const project = await row();
+    expect(named("shop-db")!.networks).not.toHaveProperty("litebase-admin-shop"); // beforeEach made a new one
+    await connectAdoptedDatabase(project);
+    for (const name of ["shop-db", "studio"]) expect(named(name)!.networks).toHaveProperty("litebase-admin-shop");
+  });
+
+  test("releasing removes only the record and the private network", async () => {
+    await adopt.releaseProject(await row());
+    expect(await row()).toBeUndefined();
+    expect(docker.networks).not.toContain("litebase-admin-shop");
+    expect(state()).toBe(snapshot);
+    expect(await once(APP_DB, root, "SELECT count(*)::int AS n FROM auth.users")).toEqual([{ n: 1 }]);
+    // The same project can be adopted again.
+    await adopt.adoptProject(request());
+    await adopt.releaseProject(await row());
   });
 });

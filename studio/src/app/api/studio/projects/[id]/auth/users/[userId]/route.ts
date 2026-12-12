@@ -1,26 +1,12 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
+import { getProjectDb } from "@/lib/project-db";
 import type {
   ApiResponse,
   AuthUser,
   UpdateAuthUserRequest,
 } from "@/lib/types";
-
-// ---------------------------------------------------------------------------
-// Helper: resolve project database_name
-// ---------------------------------------------------------------------------
-
-async function getDbName(projectId: string): Promise<string> {
-  const project = await queryOne<{ database_name: string }>(
-    "SELECT database_name FROM projects WHERE id = $1",
-    [projectId],
-  );
-  if (!project) {
-    throw new Error("Project not found");
-  }
-  return project.database_name;
-}
 
 // ---------------------------------------------------------------------------
 // GET /api/studio/projects/[id]/auth/users/[userId]
@@ -32,10 +18,10 @@ async function handleGET(
 ) {
   try {
     const { id, userId } = await params;
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
 
     const result = await queryProjectDb<AuthUser>(
-      dbName,
+      project,
       `SELECT
         id, email, created_at, last_sign_in_at, email_confirmed_at,
         phone, raw_app_meta_data, raw_user_meta_data, is_super_admin, banned_until
@@ -75,7 +61,7 @@ async function handlePATCH(
 ) {
   try {
     const { id, userId } = await params;
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
     const body = (await request.json()) as UpdateAuthUserRequest;
 
     const updates: string[] = [];
@@ -114,7 +100,7 @@ async function handlePATCH(
     values.push(userId);
 
     const result = await queryProjectDb<AuthUser>(
-      dbName,
+      project,
       `UPDATE auth.users SET ${updates.join(", ")} WHERE id = $${paramIndex}
       RETURNING id, email, created_at, last_sign_in_at, email_confirmed_at,
         phone, raw_app_meta_data, raw_user_meta_data, is_super_admin, banned_until`,
@@ -152,10 +138,10 @@ async function handleDELETE(
 ) {
   try {
     const { id, userId } = await params;
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
 
     const result = await queryProjectDb(
-      dbName,
+      project,
       "DELETE FROM auth.users WHERE id = $1 RETURNING id",
       [userId],
     );

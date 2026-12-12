@@ -32,8 +32,8 @@ export async function saveAndApply(
   undo: () => Promise<void>,
 ): Promise<boolean> {
   const before = gotrueSettingsEnv(await loadServiceConfig(projectId));
-  await save();
   try {
+    await save();
     const config = await loadServiceConfig(projectId);
     const changes = changedEnv(before, gotrueSettingsEnv(config));
     if (Object.keys(changes).length === 0) return false;

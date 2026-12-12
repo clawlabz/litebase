@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { currentRole, withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
+import { getProjectDb } from "@/lib/project-db";
 import type { ApiResponse } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -38,28 +39,13 @@ async function handleGET(
   try {
     const { id } = await params;
 
-    const project = await queryOne<{
-      database_name: string;
-      anon_key: string;
-      postgrest_port: number;
-      postgrest_url: string | null;
-    }>(
-      "SELECT database_name, anon_key, postgrest_port, postgrest_url FROM projects WHERE id = $1",
-      [id],
-    );
-
-    if (!project) {
-      return NextResponse.json(
-        { success: false, error: "Project not found" } satisfies ApiResponse,
-        { status: 404 },
-      );
-    }
+    const project = await getProjectDb(id);
 
     // Fetch all public tables
     const tablesResult = await queryProjectDb<{
       table_name: string;
     }>(
-      project.database_name,
+      project,
       `SELECT table_name
        FROM information_schema.tables
        WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
@@ -75,7 +61,7 @@ async function handleGET(
       is_nullable: string;
       column_default: string | null;
     }>(
-      project.database_name,
+      project,
       `SELECT
         c.table_name,
         c.column_name,
@@ -93,7 +79,7 @@ async function handleGET(
       table_name: string;
       column_name: string;
     }>(
-      project.database_name,
+      project,
       `SELECT
         kcu.table_name,
         kcu.column_name
@@ -110,7 +96,7 @@ async function handleGET(
       table_name: string;
       description: string;
     }>(
-      project.database_name,
+      project,
       `SELECT
         c.relname AS table_name,
         obj_description(c.oid) AS description

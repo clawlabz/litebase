@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, queryProjectDb } from "@/lib/db";
-import type { ApiResponse } from "@/lib/types";
+import { queryProjectDb } from "@/lib/db";
+import { getProjectDb } from "@/lib/project-db";
+import type { ApiResponse, Project } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -72,7 +73,7 @@ function generateSampleData(
 // ---------------------------------------------------------------------------
 
 async function getRealDailyStats(
-  dbName: string,
+  project: Project,
   currentDbSize: number,
 ): Promise<readonly DailyUsage[] | null> {
   try {
@@ -80,7 +81,7 @@ async function getRealDailyStats(
       date: string;
       new_users: string;
     }>(
-      dbName,
+      project,
       `SELECT
         d::date::text AS date,
         COALESCE(u.cnt, 0)::text AS new_users
@@ -105,7 +106,7 @@ async function getRealDailyStats(
     let runningTotal = 0;
     // Get total users before the 14 day window
     const baseResult = await queryProjectDb<{ cnt: string }>(
-      dbName,
+      project,
       "SELECT COUNT(*)::text AS cnt FROM auth.users WHERE created_at < now() - interval '14 days'",
     );
     runningTotal = parseInt(baseResult.rows[0]?.cnt ?? "0", 10);
@@ -139,32 +140,20 @@ async function handleGET(
   try {
     const { id } = await params;
 
-    const project = await queryOne<{ database_name: string }>(
-      "SELECT database_name FROM projects WHERE id = $1",
-      [id],
-    );
-
-    if (!project) {
-      return NextResponse.json(
-        { success: false, error: "Project not found" } satisfies ApiResponse,
-        { status: 404 },
-      );
-    }
-
-    const dbName = project.database_name;
+    const project = await getProjectDb(id);
 
     // Get current DB size for reference
     let currentDbSize = 0;
     let currentUsers = 0;
     try {
       const sizeResult = await queryProjectDb<{ size_bytes: string }>(
-        dbName,
+        project,
         "SELECT pg_database_size(current_database())::text AS size_bytes",
       );
       currentDbSize = parseInt(sizeResult.rows[0]?.size_bytes ?? "0", 10);
 
       const usersResult = await queryProjectDb<{ cnt: string }>(
-        dbName,
+        project,
         "SELECT COUNT(*)::text AS cnt FROM auth.users",
       );
       currentUsers = parseInt(usersResult.rows[0]?.cnt ?? "0", 10);
@@ -173,7 +162,7 @@ async function handleGET(
     }
 
     // Try real data first, fall back to sample data
-    const realData = await getRealDailyStats(dbName, currentDbSize);
+    const realData = await getRealDailyStats(project, currentDbSize);
     const daily = realData ?? generateSampleData(currentUsers, currentDbSize);
 
     const data: UsageData = { daily };
@@ -184,9 +173,10 @@ async function handleGET(
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : "Failed to fetch usage data";
+    const status = message === "Project not found" ? 404 : 500;
     return NextResponse.json(
       { success: false, error: message } satisfies ApiResponse,
-      { status: 500 },
+      { status },
     );
   }
 }

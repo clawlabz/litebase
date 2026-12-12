@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { query, queryOne, createProjectPool } from "@/lib/db";
-import { ownerAccount } from "@/lib/projects";
+import { query, createProjectPool } from "@/lib/db";
+import { sqlAccount } from "@/lib/projects";
+import { getProjectDb } from "@/lib/project-db";
 import type { ApiResponse, Project } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -48,22 +49,10 @@ async function handlePOST(
 
     sqlText = body.sql.trim();
 
-    // Look up the project to get its database name
-    const project = await queryOne<Project>(
-      "SELECT * FROM projects WHERE id = $1",
-      [id],
-    );
+    const project = await getProjectDb(id);
 
-    if (!project) {
-      return NextResponse.json(
-        { success: false, error: "Project not found" } satisfies ApiResponse,
-        { status: 404 },
-      );
-    }
-
-    // Execute query against the project database
     // Runs as the project's own account, so it cannot reach other projects.
-    const pool = createProjectPool(project.database_name, ownerAccount(project));
+    const pool = createProjectPool(project, sqlAccount(project));
     try {
       const result = await pool.query(sqlText);
       const durationMs = Math.round(performance.now() - startTime);
@@ -107,13 +96,13 @@ async function handlePOST(
       error instanceof Error ? error.message : "Query execution failed";
 
     // Save error to history (best-effort)
-    if (sqlText) {
+    if (sqlText && message !== "Project not found") {
       saveHistory(id, sqlText, durationMs, 0, message);
     }
 
     return NextResponse.json(
       { success: false, error: message } satisfies ApiResponse,
-      { status: 400 },
+      { status: message === "Project not found" ? 404 : 400 },
     );
   }
 }

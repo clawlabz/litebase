@@ -4,12 +4,14 @@ import type {
   AuthProvider,
   AuthProviderName,
   AuthProviders,
+  SmsHook,
   UpdateAuthSettingsRequest,
 } from "@/lib/types";
 
 export type AuthColumn =
   | "site_url"
   | "auth_providers"
+  | "auth_sms_hook"
   | "auth_enable_signup"
   | "auth_autoconfirm"
   | "auth_jwt_expiry"
@@ -52,9 +54,31 @@ function readProviders(
   return result;
 }
 
+/** GoTrue signs each request with this secret, so the receiver can check it. */
+function readSmsHook(
+  input: NonNullable<UpdateAuthSettingsRequest["auth_sms_hook"]>,
+  saved: SmsHook | null,
+): SmsHook {
+  if (typeof input?.enabled !== "boolean" || !singleLine(input.url)) {
+    throw bad("Text messages: enabled and url are required");
+  }
+  const url = cleanUrl(input.url, "The text message address") ?? "";
+  if (url && !url.startsWith("https://")) throw bad("The text message address must use https");
+  let secret = input.secret || saved?.secret || "";
+  if (secret && !secret.startsWith("v1,")) secret = `v1,${secret}`;
+  if (secret && !/^v1,whsec_[A-Za-z0-9+/]{32,}={0,2}$/.test(secret)) {
+    throw bad("The text message secret must look like v1,whsec_ followed by base64 text");
+  }
+  if (input.enabled && (!url || !secret)) {
+    throw bad("Add the address and secret before turning text messages on");
+  }
+  return { enabled: input.enabled, url, secret };
+}
+
 export function readAuthChanges(
   body: UpdateAuthSettingsRequest,
   savedProviders: AuthProviders,
+  savedSmsHook: SmsHook | null = null,
 ): Map<AuthColumn, unknown> {
   const changes = new Map<AuthColumn, unknown>();
 
@@ -106,6 +130,10 @@ export function readAuthChanges(
   if (body.auth_providers !== undefined) {
     const providers = readProviders(body.auth_providers, savedProviders);
     changes.set("auth_providers", JSON.stringify(providers));
+  }
+
+  if (body.auth_sms_hook !== undefined) {
+    changes.set("auth_sms_hook", JSON.stringify(readSmsHook(body.auth_sms_hook, savedSmsHook)));
   }
 
   return changes;

@@ -1,28 +1,14 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
 import { hash } from "bcryptjs";
-import { queryOne, queryProjectDb } from "@/lib/db";
+import { queryProjectDb } from "@/lib/db";
+import { getProjectDb } from "@/lib/project-db";
 import type {
   ApiResponse,
   AuthUser,
   AuthUsersResponse,
   CreateAuthUserRequest,
 } from "@/lib/types";
-
-// ---------------------------------------------------------------------------
-// Helper: resolve project database_name
-// ---------------------------------------------------------------------------
-
-async function getDbName(projectId: string): Promise<string> {
-  const project = await queryOne<{ database_name: string }>(
-    "SELECT database_name FROM projects WHERE id = $1",
-    [projectId],
-  );
-  if (!project) {
-    throw new Error("Project not found");
-  }
-  return project.database_name;
-}
 
 // ---------------------------------------------------------------------------
 // GET /api/studio/projects/[id]/auth/users
@@ -34,7 +20,7 @@ async function handleGET(
 ) {
   try {
     const { id } = await params;
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
 
     const url = new URL(request.url);
     const page = Math.max(1, parseInt(url.searchParams.get("page") ?? "1", 10));
@@ -49,7 +35,7 @@ async function handleGET(
     const countParams = search ? [`%${search}%`] : [];
 
     const countResult = await queryProjectDb<{ cnt: number }>(
-      dbName,
+      project,
       `SELECT COUNT(*)::int AS cnt FROM auth.users ${whereClause}`,
       countParams,
     );
@@ -63,7 +49,7 @@ async function handleGET(
       : "LIMIT $1 OFFSET $2";
 
     const usersResult = await queryProjectDb<AuthUser>(
-      dbName,
+      project,
       `SELECT
         id, email, created_at, last_sign_in_at, email_confirmed_at,
         phone, raw_app_meta_data, raw_user_meta_data, is_super_admin, banned_until
@@ -105,7 +91,7 @@ async function handlePOST(
 ) {
   try {
     const { id } = await params;
-    const dbName = await getDbName(id);
+    const project = await getProjectDb(id);
     const body = (await request.json()) as CreateAuthUserRequest;
 
     if (!body.email || !body.email.includes("@")) {
@@ -124,7 +110,7 @@ async function handlePOST(
 
     // Check for existing user with same email
     const existing = await queryProjectDb<{ id: string }>(
-      dbName,
+      project,
       "SELECT id FROM auth.users WHERE email = $1",
       [body.email],
     );
@@ -139,7 +125,7 @@ async function handlePOST(
     const confirmedAt = body.email_confirm ? "now()" : "NULL";
 
     const result = await queryProjectDb<AuthUser>(
-      dbName,
+      project,
       `INSERT INTO auth.users (
         instance_id, id, aud, role, email, encrypted_password,
         email_confirmed_at, raw_app_meta_data, raw_user_meta_data,

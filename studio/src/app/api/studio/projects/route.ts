@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import { currentRole, DEMO_PROJECT_NAME, withAccess } from "@/lib/access";
 import { databaseUrl } from "@/lib/connection";
-import { createProjectPool, query } from "@/lib/db";
-import { getContainerStatus } from "@/lib/docker";
+import { query } from "@/lib/db";
+import { describeProject } from "@/lib/describe-project";
 import { publicProject } from "@/lib/project-view";
 import {
   cleanUrl,
   createProject,
   errorResponse,
   ProjectError,
+  readServices,
   validateProjectName,
 } from "@/lib/projects";
 import type {
@@ -37,6 +38,7 @@ async function handlePOST(request: Request) {
       gotrueUrl: cleanUrl(body.gotrueUrl, "Auth URL"),
       postgrestUrl: cleanUrl(body.postgrestUrl, "API URL"),
       siteUrl: cleanUrl(body.siteUrl, "Site URL"),
+      services: readServices(body),
     });
     const created: CreatedProject = {
       ...publicProject(project),
@@ -67,56 +69,7 @@ async function handleGET(request: Request) {
       role !== "admin" ? [DEMO_PROJECT_NAME] : [],
     );
 
-    // Enrich with stats + container status
-    const projects: ProjectWithStats[] = await Promise.all(
-      result.rows.map(async (project) => {
-        // Container status
-        const gotrueStatus = project.gotrue_container_id
-          ? await getContainerStatus(project.gotrue_container_id)
-          : ("not_found" as const);
-        const postgrestStatus = project.postgrest_container_id
-          ? await getContainerStatus(project.postgrest_container_id)
-          : ("not_found" as const);
-
-        // DB stats (best-effort)
-        let tableCount = 0;
-        let userCount = 0;
-        let dbSize = "0 bytes";
-
-        try {
-          const pool = createProjectPool(project.database_name);
-          try {
-            const tables = await pool.query(
-              "SELECT COUNT(*)::int AS cnt FROM information_schema.tables WHERE table_schema = 'public'",
-            );
-            tableCount = (tables.rows[0] as { cnt: number }).cnt;
-
-            const users = await pool.query(
-              "SELECT COUNT(*)::int AS cnt FROM auth.users",
-            );
-            userCount = (users.rows[0] as { cnt: number }).cnt;
-
-            const size = await pool.query(
-              "SELECT pg_size_pretty(pg_database_size(current_database())) AS size",
-            );
-            dbSize = (size.rows[0] as { size: string }).size;
-          } finally {
-            await pool.end();
-          }
-        } catch {
-          // DB might not exist yet or be unreachable
-        }
-
-        return {
-          ...publicProject(project),
-          table_count: tableCount,
-          user_count: userCount,
-          db_size: dbSize,
-          gotrue_status: gotrueStatus,
-          postgrest_status: postgrestStatus,
-        };
-      }),
-    );
+    const projects = await Promise.all(result.rows.map(describeProject));
 
     return NextResponse.json(
       { success: true, data: projects } satisfies ApiResponse<ProjectWithStats[]>,

@@ -1,12 +1,15 @@
 import Docker from "dockerode";
+import { gatewayConfig, proxyLabels, proxySettings } from "@/lib/gateway";
 import {
   gotrueEnv,
   mergeEnvList,
   postgrestEnv,
+  storageEnv,
   toEnvList,
   type Env,
   type ServiceConfig,
 } from "@/lib/service-env";
+import type { Project, ServiceStatus } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
 // Docker client
@@ -37,11 +40,13 @@ const docker =
       })
     : new Docker({ socketPath: "/var/run/docker.sock" });
 
-export type ContainerStatus = "running" | "stopped" | "not_found";
+export type ContainerStatus = ServiceStatus;
 
 // Fixed versions: "latest" could change a running product on a restart.
-const GOTRUE_IMAGE = process.env.LITEBASE_GOTRUE_IMAGE ?? "supabase/gotrue:v2.158.1";
+const GOTRUE_IMAGE = process.env.LITEBASE_GOTRUE_IMAGE ?? "supabase/gotrue:v2.199.0";
 const POSTGREST_IMAGE = process.env.LITEBASE_POSTGREST_IMAGE ?? "postgrest/postgrest:v14.11";
+const STORAGE_IMAGE = process.env.LITEBASE_STORAGE_IMAGE ?? "supabase/storage-api:v1.109.2";
+const GATEWAY_IMAGE = process.env.LITEBASE_GATEWAY_IMAGE ?? "nginx:1.29-alpine";
 // Docker bypasses host firewalls such as ufw, so never publish to every address.
 const bindIp = () => process.env.LITEBASE_SERVICE_BIND_IP ?? "127.0.0.1";
 
@@ -63,14 +68,16 @@ function numberSetting(name: string, fallback: number, min: number, max: number)
 }
 
 /** A second installation on the same server needs its own ports and network. */
-function portBases(): { readonly gotrue: number; readonly postgrest: number } {
+function portBases(): { readonly gotrue: number; readonly postgrest: number; readonly gateway: number } {
   const max = 65535 - PORT_RANGE;
   const gotrue = numberSetting("LITEBASE_GOTRUE_PORT_BASE", 9900, 1024, max);
   const postgrest = numberSetting("LITEBASE_POSTGREST_PORT_BASE", 3100, 1024, max);
-  if (Math.abs(gotrue - postgrest) < PORT_RANGE) {
-    throw new Error(`The GoTrue and PostgREST port bases must be at least ${PORT_RANGE} apart`);
+  const gateway = numberSetting("LITEBASE_GATEWAY_PORT_BASE", 8800, 1024, max);
+  const sorted = [gotrue, postgrest, gateway].sort((a, b) => a - b);
+  if (sorted[1]! - sorted[0]! < PORT_RANGE || sorted[2]! - sorted[1]! < PORT_RANGE) {
+    throw new Error(`The GoTrue, PostgREST and gateway port bases must be at least ${PORT_RANGE} apart`);
   }
-  return { gotrue, postgrest };
+  return { gotrue, postgrest, gateway };
 }
 
 function serviceNetwork(): string {
@@ -85,12 +92,21 @@ function serviceNetwork(): string {
 const serviceMemory = () =>
   numberSetting("LITEBASE_SERVICE_MEMORY_MB", 0, 64, 1_048_576) * 1024 * 1024;
 
+type UsedPorts = readonly {
+  readonly gotrue_port: number | null;
+  readonly postgrest_port: number | null;
+  readonly gateway_port: number | null;
+}[];
+
+const takenPorts = (used: UsedPorts) =>
+  new Set(used.flatMap((p) => [p.gotrue_port, p.postgrest_port, p.gateway_port]));
+
 /** The first port pair no project uses. Counting projects would reuse a live port. */
 export function nextFreePorts(
-  used: readonly { readonly gotrue_port: number; readonly postgrest_port: number }[],
+  used: UsedPorts,
 ): { readonly gotruePort: number; readonly postgrestPort: number } {
   const bases = portBases();
-  const taken = new Set(used.flatMap((p) => [p.gotrue_port, p.postgrest_port]));
+  const taken = takenPorts(used);
   for (let i = 0; i < PORT_RANGE; i++) {
     const gotruePort = bases.gotrue + i;
     const postgrestPort = bases.postgrest + i;
@@ -99,8 +115,20 @@ export function nextFreePorts(
   throw new Error("No free service ports are left");
 }
 
-const gotrueContainerName = (project: string) => `litebase-gotrue-${project}`;
-const postgrestContainerName = (project: string) => `litebase-postgrest-${project}`;
+export function nextFreeGatewayPort(used: UsedPorts): number {
+  const base = portBases().gateway;
+  const taken = takenPorts(used);
+  for (let port = base; port < base + PORT_RANGE; port++) if (!taken.has(port)) return port;
+  throw new Error("No free gateway ports are left");
+}
+
+type Service = "gotrue" | "postgrest" | "storage" | "gateway";
+// In the order they are removed and stopped: the gateway first.
+const SERVICES: readonly Service[] = ["gateway", "storage", "gotrue", "postgrest"];
+const containerName = (service: Service, project: string) => `litebase-${service}-${project}`;
+const gotrueContainerName = (project: string) => containerName("gotrue", project);
+/** Holds a project's uploaded files. */
+export const storageVolumeName = (project: string) => `litebase-storage-${project}`;
 
 const statusCode = (error: unknown) => (error as { statusCode?: number } | null)?.statusCode;
 
@@ -146,29 +174,41 @@ async function waitUntilStable(container: Docker.Container, label: string): Prom
 async function startService(options: {
   readonly name: string;
   readonly image: string;
-  readonly env: Env;
+  readonly env: readonly string[];
   readonly innerPort: number;
-  readonly hostPort: number;
+  /** Left out: only reachable by other containers. */
+  readonly hostPort?: number;
   readonly label: string;
-  readonly extraNetworks: readonly string[];
+  readonly extraNetworks?: readonly string[];
+  readonly cmd?: string[];
+  readonly volume?: string;
+  readonly containerLabels?: Record<string, string>;
+  /** A lower general limit does not apply to this service. */
+  readonly minMemoryMb?: number;
 }): Promise<string> {
   await ensureImage(options.image);
   const port = `${options.innerPort}/tcp`;
-  const memory = serviceMemory();
+  const limit = serviceMemory();
+  const memory = limit && Math.max(limit, (options.minMemoryMb ?? 0) * 1024 * 1024);
   const container = await docker.createContainer({
     Image: options.image,
     name: options.name,
-    Env: toEnvList(options.env),
+    Env: [...options.env],
+    ...(options.cmd ? { Cmd: options.cmd } : {}),
+    ...(options.containerLabels ? { Labels: options.containerLabels } : {}),
     ExposedPorts: { [port]: {} },
     HostConfig: {
-      PortBindings: { [port]: [{ HostIp: bindIp(), HostPort: String(options.hostPort) }] },
+      ...(options.hostPort === undefined
+        ? {}
+        : { PortBindings: { [port]: [{ HostIp: bindIp(), HostPort: String(options.hostPort) }] } }),
+      ...(options.volume ? { Binds: [options.volume] } : {}),
       NetworkMode: serviceNetwork(),
       // The same value for swap, so the limit cannot be exceeded by swapping.
       ...(memory ? { Memory: memory, MemorySwap: memory } : {}),
       RestartPolicy: { Name: "unless-stopped" },
     },
   });
-  for (const network of options.extraNetworks) {
+  for (const network of options.extraNetworks ?? []) {
     await docker.getNetwork(network).connect({ Container: container.id });
   }
   await container.start();
@@ -181,10 +221,11 @@ export function checkServiceSettings(): void {
   portBases();
   serviceNetwork();
   serviceMemory();
+  proxySettings();
 }
 
 /**
- * Creates both services. A failure is thrown, never hidden: the caller cleans up.
+ * Creates sign-in and the data API. A failure is thrown, never hidden: the caller cleans up.
  * Nothing is removed here, so a name that is already in use is left alone.
  */
 export async function createProjectContainers(config: ServiceConfig): Promise<{
@@ -198,30 +239,73 @@ export async function createProjectContainers(config: ServiceConfig): Promise<{
   const gotrueContainerId = await startService({
     name: gotrueContainerName(config.name),
     image: GOTRUE_IMAGE,
-    env: gotrueEnv(config),
+    env: toEnvList(gotrueEnv(config)),
     innerPort: 9999,
     hostPort: config.gotruePort,
     label: "GoTrue",
     extraNetworks,
   });
   const postgrestContainerId = await startService({
-    name: postgrestContainerName(config.name),
+    name: containerName("postgrest", config.name),
     image: POSTGREST_IMAGE,
-    env: postgrestEnv(config),
+    env: toEnvList(postgrestEnv(config)),
     innerPort: 3000,
     hostPort: config.postgrestPort,
     label: "PostgREST",
-    extraNetworks: [],
   });
   return { gotrueContainerId, postgrestContainerId };
 }
 
-/** Whether either name is taken, so creating a project never touches someone else's container. */
+/** Files are kept in a Docker volume. The gateway is the only way to reach it. */
+export async function createStorageContainer(config: ServiceConfig): Promise<string> {
+  return startService({
+    name: containerName("storage", config.name),
+    image: STORAGE_IMAGE,
+    env: toEnvList(storageEnv(config)),
+    innerPort: 5000,
+    label: "The storage service",
+    volume: `${storageVolumeName(config.name)}:/var/lib/storage`,
+    minMemoryMb: 512,
+  });
+}
+
+export async function createGatewayContainer(config: ServiceConfig): Promise<string> {
+  if (config.gatewayPort === null) throw new Error("The gateway has no port");
+  const proxy = config.publicUrl ? proxySettings() : null;
+  const nginx = gatewayConfig({
+    auth: `${gotrueContainerName(config.name)}:9999`,
+    rest: `${containerName("postgrest", config.name)}:3000`,
+    storage: config.passwords?.storage ? `${containerName("storage", config.name)}:5000` : null,
+  });
+  return startService({
+    name: containerName("gateway", config.name),
+    image: GATEWAY_IMAGE,
+    env: [`NGINX_CONFIG=${nginx}`],
+    cmd: ["sh", "-c", `printf '%s' "$NGINX_CONFIG" > /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'`],
+    innerPort: 8000,
+    hostPort: config.gatewayPort,
+    label: "The gateway",
+    extraNetworks: proxy ? [proxy.network] : [],
+    containerLabels: proxy ? proxyLabels(config.name, config.publicUrl!, proxy) : undefined,
+  });
+}
+
+/** Whether any name is taken, so creating a project never touches someone else's container or files. */
 export async function projectContainersExist(projectName: string): Promise<boolean> {
-  for (const name of [gotrueContainerName(projectName), postgrestContainerName(projectName)]) {
-    if ((await getContainerStatus(name)) !== "not_found") return true;
+  for (const service of SERVICES) {
+    if ((await getContainerStatus(containerName(service, projectName))) !== "not_found") return true;
   }
-  return false;
+  return storageVolumeExists(projectName);
+}
+
+export async function storageVolumeExists(projectName: string): Promise<boolean> {
+  try {
+    await docker.getVolume(storageVolumeName(projectName)).inspect();
+    return true;
+  } catch (error) {
+    if (statusCode(error) === 404) return false;
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -293,8 +377,7 @@ export async function replaceGotrue(projectName: string, changes: Env): Promise<
 export async function stopProjectContainers(
   projectName: string,
 ): Promise<void> {
-  await safeStopContainer(gotrueContainerName(projectName));
-  await safeStopContainer(postgrestContainerName(projectName));
+  for (const service of SERVICES) await safeStopContainer(containerName(service, projectName));
 }
 
 async function safeStopContainer(name: string): Promise<void> {
@@ -312,10 +395,12 @@ async function safeStopContainer(name: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export async function startProjectContainers(
-  projectName: string,
+  project: Pick<Project, "name" | "storage_container_id" | "gateway_container_id">,
 ): Promise<void> {
-  await safeStartContainer(gotrueContainerName(projectName));
-  await safeStartContainer(postgrestContainerName(projectName));
+  await safeStartContainer(gotrueContainerName(project.name));
+  await safeStartContainer(containerName("postgrest", project.name));
+  if (project.storage_container_id) await safeStartContainer(containerName("storage", project.name));
+  if (project.gateway_container_id) await safeStartContainer(containerName("gateway", project.name));
 }
 
 async function safeStartContainer(name: string): Promise<void> {
@@ -335,8 +420,22 @@ async function safeStartContainer(name: string): Promise<void> {
 export async function removeProjectContainers(
   projectName: string,
 ): Promise<void> {
-  await safeRemoveContainer(gotrueContainerName(projectName));
-  await safeRemoveContainer(postgrestContainerName(projectName));
+  for (const service of SERVICES) await safeRemoveContainer(containerName(service, projectName));
+  await removeStorageVolume(projectName);
+}
+
+/** Removes one optional service. Removing storage also deletes its files. */
+export async function removeService(projectName: string, service: "storage" | "gateway"): Promise<void> {
+  await safeRemoveContainer(containerName(service, projectName));
+  if (service === "storage") await removeStorageVolume(projectName);
+}
+
+async function removeStorageVolume(projectName: string): Promise<void> {
+  try {
+    await docker.getVolume(storageVolumeName(projectName)).remove();
+  } catch (error: unknown) {
+    if (statusCode(error) !== 404) throw error;
+  }
 }
 
 async function safeRemoveContainer(name: string): Promise<void> {

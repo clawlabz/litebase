@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { withAccess } from "@/lib/access";
-import { queryOne, createProjectPool } from "@/lib/db";
-import { getContainerStatus } from "@/lib/docker";
+import { queryOne } from "@/lib/db";
+import { describeProject } from "@/lib/describe-project";
 import { publicProject } from "@/lib/project-view";
 import { deleteProject, errorResponse } from "@/lib/projects";
 import type {
@@ -34,51 +34,7 @@ async function handleGET(
       );
     }
 
-    // Container status
-    const gotrueStatus = project.gotrue_container_id
-      ? await getContainerStatus(project.gotrue_container_id)
-      : ("not_found" as const);
-    const postgrestStatus = project.postgrest_container_id
-      ? await getContainerStatus(project.postgrest_container_id)
-      : ("not_found" as const);
-
-    // DB stats
-    let tableCount = 0;
-    let userCount = 0;
-    let dbSize = "0 bytes";
-
-    try {
-      const pool = createProjectPool(project.database_name);
-      try {
-        const tables = await pool.query(
-          "SELECT COUNT(*)::int AS cnt FROM information_schema.tables WHERE table_schema = 'public'",
-        );
-        tableCount = (tables.rows[0] as { cnt: number }).cnt;
-
-        const users = await pool.query(
-          "SELECT COUNT(*)::int AS cnt FROM auth.users",
-        );
-        userCount = (users.rows[0] as { cnt: number }).cnt;
-
-        const size = await pool.query(
-          "SELECT pg_size_pretty(pg_database_size(current_database())) AS size",
-        );
-        dbSize = (size.rows[0] as { size: string }).size;
-      } finally {
-        await pool.end();
-      }
-    } catch {
-      // DB might not exist yet
-    }
-
-    const enriched: ProjectWithStats = {
-      ...publicProject(project),
-      table_count: tableCount,
-      user_count: userCount,
-      db_size: dbSize,
-      gotrue_status: gotrueStatus,
-      postgrest_status: postgrestStatus,
-    };
+    const enriched = await describeProject(project);
 
     return NextResponse.json(
       { success: true, data: enriched } satisfies ApiResponse<ProjectWithStats>,

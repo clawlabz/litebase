@@ -24,11 +24,12 @@ vi.mock("@/lib/db", () => {
   return {
     query: run,
     queryOne: async (sql: string, values?: unknown[]) => (await run(sql, values)).rows[0] ?? null,
-    queryProjectDb: async (_db: string, sql: string) => {
+    queryProjectDb: async (_db: unknown, sql: string) => {
       db.queries.push(sql);
       return { rows: [], rowCount: 0 };
     },
     createProjectPool: vi.fn(pool),
+    createLocalPool: vi.fn(pool),
     metaPool: { query: run },
     withTransaction: async () => { throw new Error("unexpected transaction"); },
   };
@@ -50,7 +51,8 @@ const OTHER = "22222222-2222-4222-8222-222222222222";
 const SECRETS = {
   jwt_secret: "SECRET-jwt", service_role_key: "SECRET-service-role-key", anon_key: "SECRET-anon",
   smtp_pass: "SECRET-smtp", db_owner_password: "SECRET-owner", db_auth_password: "SECRET-auth",
-  db_rest_password: "SECRET-rest", auth_providers: { google: { secret: "SECRET-google" } },
+  db_rest_password: "SECRET-rest", db_storage_password: "SECRET-storage",
+  db_admin_password: "SECRET-admin", auth_sms_hook: { enabled: true, url: "https://a.example", secret: "SECRET-sms" }, auth_providers: { google: { secret: "SECRET-google" } },
   some_future_secret: "SECRET-future",
 };
 
@@ -75,6 +77,7 @@ const PUBLIC = new Set([
 beforeEach(() => {
   db.queries.length = 0;
   db.project = {
+    management: "litebase", public_url: null, gateway_port: null,
     id: DEMO, name: "demo-app", display_name: "Demo", database_name: "litebase_demo_app",
     gotrue_port: 9900, postgrest_port: 3100, gotrue_url: null, postgrest_url: null,
     gotrue_container_id: "a", postgrest_container_id: "b", status: "active",
@@ -212,7 +215,7 @@ describe("every API route", () => {
     }
     expect(createProjectPool).not.toHaveBeenCalled();
     await POST(request(admin, { method: "POST", body: JSON.stringify({ sql: "SELECT 1" }) }), context());
-    expect(createProjectPool).toHaveBeenCalledWith("litebase_demo_app", {
+    expect(createProjectPool).toHaveBeenCalledWith(expect.objectContaining({ database_name: "litebase_demo_app" }), {
       user: "lb_demo_app_owner", password: "SECRET-owner",
     });
   });
