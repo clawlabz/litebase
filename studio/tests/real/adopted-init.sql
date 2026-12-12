@@ -1,0 +1,17 @@
+create role anon nologin noinherit; create role authenticated nologin noinherit; create role service_role nologin noinherit bypassrls;
+create role postgres login bypassrls;
+create role authenticator login noinherit password :'rest'; grant anon, authenticated, service_role to authenticator;
+create role supabase_auth_admin login noinherit password :'auth'; alter role supabase_auth_admin set search_path = auth;
+create role supabase_storage_admin login noinherit password :'storage'; alter role supabase_storage_admin set search_path = storage;
+grant anon, authenticated, service_role to supabase_storage_admin, postgres;
+grant connect, create on database shop to supabase_storage_admin;
+create schema auth authorization supabase_auth_admin; grant usage on schema auth to anon, authenticated, service_role, postgres;
+create schema storage authorization supabase_storage_admin; grant usage on schema storage to anon, authenticated, service_role;
+alter default privileges for role supabase_storage_admin in schema storage grant all on tables to anon, authenticated, service_role;
+alter schema public owner to postgres; grant usage on schema public to anon, authenticated, service_role;
+set role postgres;
+create table public.orders (id int primary key, note text);
+alter table public.orders enable row level security;
+insert into public.orders select n, 'order ' || n from generate_series(1, 250) n;
+grant select on public.orders to anon, authenticated; grant all on public.orders to service_role;
+create function public.total() returns bigint language sql stable as 'select count(*) from public.orders';

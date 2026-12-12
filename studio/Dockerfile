@@ -45,5 +45,8 @@ USER nextjs
 EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
+# Node runs few name lookups at once. With the default of 4 threads, two public
+# addresses that do not resolve would also block connections to the databases.
+ENV UV_THREADPOOL_SIZE=16
 
 CMD ["node", "server.js"]

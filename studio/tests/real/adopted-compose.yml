@@ -1,0 +1,70 @@
+# A stack that LiteBase did not create, like a self-hosted Supabase subset. Used
+# to test adoption. Everything in it is made up and thrown away.
+name: lbreal-shop
+services:
+  db:
+    image: postgres:17-bookworm
+    container_name: lbreal-shop-db
+    environment: {POSTGRES_USER: shopadmin, POSTGRES_PASSWORD: "${ADMIN_PW}", POSTGRES_DB: shop}
+    volumes: ["data:/var/lib/postgresql/data"]
+    networks: [internal]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U shopadmin -d shop -q"], interval: 2s, retries: 30}
+  auth:
+    image: supabase/gotrue:v2.199.0
+    container_name: lbreal-shop-auth
+    restart: unless-stopped
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      PORT: "9999"
+      API_EXTERNAL_URL: https://db.shop.example/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_NAMESPACE: auth
+      GOTRUE_DB_DATABASE_URL: "postgres://supabase_auth_admin:${AUTH_PW}@lbreal-shop-db:5432/shop?search_path=auth"
+      GOTRUE_JWT_SECRET: "${JWT_SECRET}"
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_SITE_URL: https://shop.example
+    networks: [internal]
+  rest:
+    image: postgrest/postgrest:v14.11
+    container_name: lbreal-shop-rest
+    restart: unless-stopped
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      PGRST_DB_URI: "postgres://authenticator:${REST_PW}@lbreal-shop-db:5432/shop"
+      PGRST_JWT_SECRET: "${JWT_SECRET}"
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_DB_SCHEMAS: public
+    networks: [internal]
+  storage:
+    image: supabase/storage-api:v1.109.2
+    container_name: lbreal-shop-storage
+    restart: unless-stopped
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      ANON_KEY: "${ANON}"
+      SERVICE_KEY: "${SERVICE}"
+      AUTH_JWT_SECRET: "${JWT_SECRET}"
+      DATABASE_URL: "postgres://supabase_storage_admin:${STOR_PW}@lbreal-shop-db:5432/shop"
+      DB_INSTALL_ROLES: "false"
+      FILE_SIZE_LIMIT: "52428800"
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: shop
+      REGION: local
+      GLOBAL_S3_BUCKET: shop
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes: ["files:/var/lib/storage"]
+    networks: [internal]
+  gateway:
+    image: nginx:1.29-alpine
+    container_name: lbreal-shop-gateway
+    networks: [internal, public]
+networks:
+  internal: {name: lbreal-shop-internal, internal: true}
+  public: {name: lbreal-proxy, external: true}
+volumes:
+  data: {name: lbreal-shop-data}
+  files: {name: lbreal-shop-files}

@@ -4,7 +4,11 @@
 //
 //   LITEBASE_URL=https://studio.example.com LITEBASE_API_TOKEN=... \
 //     node scripts/create-project.mjs my-app "My app" ./my-app.env \
-//     [--site-url=https://my-app.example.com] [--auth-url=https://auth.example.com]
+//     [--site-url=https://my-app.example.com] [--public-url=https://db.example.com] \
+//     [--storage] [--gateway] [--auth-url=https://auth.example.com]
+//
+// --storage adds file storage. --gateway gives sign-in, data and files one
+// address, which --public-url makes public. Both others include the gateway.
 import { open } from "node:fs/promises";
 
 const [name, displayName, file, ...options] = process.argv.slice(2);
@@ -22,9 +26,14 @@ const url = new URL("/api/studio/projects", base);
 const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 if (url.protocol !== "https:" && !local) fail("LITEBASE_URL must use https: the answer contains secrets");
 
-const flags = { "--site-url": "siteUrl", "--auth-url": "gotrueUrl", "--api-url": "postgrestUrl" };
+const switches = { "--storage": "storage", "--gateway": "gateway" };
+const flags = { "--site-url": "siteUrl", "--public-url": "publicUrl", "--auth-url": "gotrueUrl", "--api-url": "postgrestUrl" };
 const body = { name, displayName };
 for (const option of options) {
+  if (switches[option]) {
+    body[switches[option]] = true;
+    continue;
+  }
   const at = option.indexOf("=");
   const key = flags[option.slice(0, at)];
   if (at < 0 || !key) fail(`Unknown option: ${option}`);
@@ -46,7 +55,10 @@ try {
   }
 
   const p = result.data;
+  const address = p.public_url ?? (p.gateway_port && `http://localhost:${p.gateway_port}`);
   const values = {
+    // For supabase-js, together with ANON_KEY.
+    ...(address ? { SUPABASE_URL: address } : {}),
     DATABASE_URL: p.database_url,
     AUTH_URL: p.gotrue_url ?? `http://localhost:${p.gotrue_port}`,
     // For apps on a network listed in LITEBASE_GOTRUE_NETWORKS.

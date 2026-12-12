@@ -37,8 +37,9 @@ http {
   large_client_header_buffers 4 32k;
   # Looks names up again, so replacing a service does not need a gateway restart.
   resolver 127.0.0.11 valid=10s ipv6=off;
-  # $uri has no query string: keys and tokens in it are never logged.
-  log_format plain '$client_addr $request_method $uri $status $request_time';
+  # Without the query string: keys and tokens in it are never logged.
+  map $request_uri $path { ~^(?<only_path>[^?]*) $only_path; }
+  log_format plain '$client_addr $request_method $path $status $request_time';
   access_log /dev/stdout plain;
 
   # The visitor's address, for rate limits. CF-Connecting-IP is only believed

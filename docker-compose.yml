@@ -13,6 +13,7 @@ services:
       - pg_data:/var/lib/postgresql/data
       - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
       - ./scripts/migrations/001_project_isolation.sql:/docker-entrypoint-initdb.d/02-project-isolation.sql:ro
+      - ./scripts/migrations/002_services_and_adoption.sql:/docker-entrypoint-initdb.d/03-services-and-adoption.sql:ro
       # Must run last: closes the metadata database to project accounts.
       - ./scripts/close-meta.sql:/docker-entrypoint-initdb.d/99-close-meta.sql:ro
     healthcheck:
@@ -66,7 +67,14 @@ services:
       LITEBASE_NETWORK: ${LITEBASE_NETWORK:-litebase}
       LITEBASE_GOTRUE_PORT_BASE: ${LITEBASE_GOTRUE_PORT_BASE:-}
       LITEBASE_POSTGREST_PORT_BASE: ${LITEBASE_POSTGREST_PORT_BASE:-}
+      LITEBASE_GATEWAY_PORT_BASE: ${LITEBASE_GATEWAY_PORT_BASE:-}
       LITEBASE_SERVICE_MEMORY_MB: ${LITEBASE_SERVICE_MEMORY_MB:-}
+      # Public addresses for projects. See "Public addresses" in DEPLOYMENT.md.
+      LITEBASE_PROXY_NETWORK: ${LITEBASE_PROXY_NETWORK:-}
+      LITEBASE_PROXY_CERT_RESOLVER: ${LITEBASE_PROXY_CERT_RESOLVER:-}
+      LITEBASE_PROXY_HTTP_ENTRYPOINT: ${LITEBASE_PROXY_HTTP_ENTRYPOINT:-}
+      LITEBASE_PROXY_HTTPS_ENTRYPOINT: ${LITEBASE_PROXY_HTTPS_ENTRYPOINT:-}
+      LITEBASE_CLIENT_IP_HEADER: ${LITEBASE_CLIENT_IP_HEADER:-}
       # Address GoTrue uses to download email templates.
       LITEBASE_TEMPLATE_BASE_URL: ${LITEBASE_TEMPLATE_BASE_URL:-http://studio:3000}
       # SMTP
