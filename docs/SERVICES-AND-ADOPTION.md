@@ -82,6 +82,11 @@ passwords change, stop managing the project and adopt it again.
 `node scripts/adopt-project.mjs --release <project id>`. This removes the record
 and the private network. The project keeps running.
 
+**Never remove the network `litebase-admin-<name>` by hand while the database
+container is stopped**, also not with `docker network prune`. Docker then refuses to
+start that container until `docker network disconnect` or a new container.
+Studio disconnects the container first.
+
 **Risks.** Studio's database now also holds this project's administrator password
 and keys, so protect Studio and its backups as well as the project itself. Anyone
 who controls Studio controls every project in it. Use a separate LiteBase

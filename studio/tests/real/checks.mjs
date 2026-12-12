@@ -355,5 +355,13 @@ check("the record is removed", released.success && (await api("GET", `/${shopId}
 check("so is the private network", !docker("network", "ls").includes("litebase-admin-"));
 check("the project keeps running as before", snapshot() === mark && shopSql("SELECT count(*) FROM orders") === "250" && networksOf(shop[0]) === "lbreal-shop-internal");
 
+// Docker cannot start a container that refers to a network that is gone.
+const second = await api("POST", "/adopt", request);
+docker("stop", shop[0]);
+const whileStopped = await api("DELETE", `/${second.data?.project_id}/adoption`);
+docker("start", shop[0]);
+const back = await until("the database after releasing it while it was stopped", () => shopSql("SELECT count(*) FROM orders") === "250", 30).catch(() => false);
+check("a database that was stopped when it was released starts again", whileStopped.success && back && networksOf(shop[0]) === "lbreal-shop-internal", { second, whileStopped });
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

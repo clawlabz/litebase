@@ -74,15 +74,27 @@ export async function connectAdoptedDatabase(project: Project): Promise<void> {
   checked.set(project.id, Date.now());
 }
 
-/** Removes this project's own network. The database container itself is left alone. */
-export async function closeAdminNetwork(project: AdoptedRef): Promise<void> {
-  const network = docker.getNetwork(adminNetworkName(project.name));
+/**
+ * Removes this project's own network. The database container keeps running, or
+ * stays stopped. Docker does not list stopped containers as members, and one that
+ * still refers to a removed network can never start again. So look at the
+ * database container itself, not only at the list.
+ */
+export async function closeAdminNetwork(project: AdoptedRef, databaseContainer: string): Promise<void> {
+  const name = adminNetworkName(project.name);
+  const network = docker.getNetwork(name);
   try {
     const info = (await network.inspect()) as { Containers?: Record<string, unknown>; Labels?: Record<string, string> };
     if (info.Labels?.[LABEL] !== project.id) return;
-    for (const id of Object.keys(info.Containers ?? {})) {
-      await network.disconnect({ Container: id });
+    const members = new Set(Object.keys(info.Containers ?? {}));
+    for (const ref of [databaseContainer, studioContainer()]) {
+      const container = await docker.getContainer(ref).inspect().catch((error: unknown) => {
+        if (isMissing(error)) return null;
+        throw error;
+      });
+      if (container?.NetworkSettings.Networks[name]) members.add(container.Id);
     }
+    for (const id of members) await network.disconnect({ Container: id });
     await network.remove();
   } catch (error) {
     if (!isMissing(error)) throw error;

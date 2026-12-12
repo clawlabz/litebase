@@ -96,7 +96,7 @@ vi.mock("dockerode", () => {
             return {
               Internal: true,
               Labels: networkLabels.get(network),
-              Containers: Object.fromEntries([...containers.values()].filter((c) => network in c.networks).map((c) => [c.id, {}])),
+              Containers: Object.fromEntries([...containers.values()].filter((c) => c.running && network in c.networks).map((c) => [c.id, {}])),
             };
           },
           disconnect: async (o: { Container: string }) => { delete find(o.Container).networks[network]; },
@@ -898,7 +898,7 @@ describe.skipIf(!port)("adopting a project that LiteBase did not create", () => 
     const { closeAdminNetwork, openAdminNetwork } = await import("@/lib/adopted-network");
     const other = { id: "another", name: "shop" };
     await expect(openAdminNetwork(other, "shop-db")).rejects.toThrow(/belongs to another adoption/);
-    await closeAdminNetwork(other);
+    await closeAdminNetwork(other, "shop-db");
     expect(docker.networks).toContain("litebase-admin-shop");
   });
 
@@ -908,6 +908,18 @@ describe.skipIf(!port)("adopting a project that LiteBase did not create", () => 
     await expect(adopt.adoptProject(request({ containers: { ...stack, storage: undefined }, anonKey: keys.anonKey, serviceRoleKey: keys.serviceRoleKey })))
       .rejects.toThrow(/Give the storage container/);
     await once(APP_DB, root, "DROP SCHEMA storage CASCADE");
+    await adopt.adoptProject(request());
+  });
+
+  test("releasing lets go of a stopped database too, or it could never start again", async () => {
+    const { connectAdoptedDatabase } = await import("@/lib/adopted-network");
+    await connectAdoptedDatabase({ ...(await row()), id: (await row()).id });
+    named("shop-db")!.networks["litebase-admin-shop"] = { Aliases: ["litebase-db-shop"] };
+    named("shop-db")!.running = false;
+    await adopt.releaseProject(await row());
+    expect(named("shop-db")!.networks).not.toHaveProperty("litebase-admin-shop");
+    expect(docker.networks).not.toContain("litebase-admin-shop");
+    named("shop-db")!.running = true;
     await adopt.adoptProject(request());
   });
 
